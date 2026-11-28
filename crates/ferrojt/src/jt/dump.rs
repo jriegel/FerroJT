@@ -45,6 +45,31 @@ pub struct LayerInfo {
     pub filters: BTreeMap<String, Vec<u32>>,
 }
 
+impl LayerInfo {
+    /// The filter an interactive viewer opens the file with.
+    ///
+    /// A file that names a declared filter in `ACTIVELAYERFILTER::` opens with
+    /// it. A file that declares filters but leaves that key empty — which is
+    /// what most writers do — opens with the first declared one, because the
+    /// classic viewer combo box runs `findText` on the active name and simply
+    /// stays at index 0 when that fails (`JTGui_MainWindow.cxx:475-493`). That
+    /// is why JT2Go shows only the final part of an export whose active filter
+    /// is unset. `None` means nothing is declared, so everything is visible.
+    ///
+    /// An export uses the stricter rule of [`crate::jt::JtFile::layer_filter`]
+    /// instead: there, no active filter means no filtering at all, because a CAD
+    /// system such as Teamcenter declares a dozen filters while showing all the
+    /// geometry, and the alphabetically first of them can name layers that hold
+    /// none of it.
+    #[must_use]
+    pub fn default_filter(&self) -> Option<&str> {
+        if self.filters.contains_key(&self.active) {
+            return Some(self.active.as_str());
+        }
+        self.filters.keys().next().map(String::as_str)
+    }
+}
+
 /// Render a value the way the C `printf` `%g` conversion does at the default
 /// precision of six significant digits.
 ///
@@ -935,6 +960,33 @@ mod tests {
         assert_eq!(keys, ["ALL", "LAYCUR"]);
         assert_eq!(info.filters["ALL"], vec![1, 2, 256]);
         assert_eq!(info.filters["LAYCUR"], vec![20]);
+    }
+
+    #[test]
+    fn the_default_filter_is_the_active_one_or_the_first_declared_one() {
+        let declared = scan_for_layer_filter(
+            b"LAYERFILTER001::\x00ALL=1,2,256\x00LAYERFILTER000::\x00LAYCUR=20\
+              \x00ACTIVELAYERFILTER::\x00\x00",
+        );
+        // Sorted by name, so a viewer lands on ALL; the export rule of
+        // `JtFile::layer_filter` would filter nothing here.
+        assert_eq!(declared.default_filter(), Some("ALL"));
+
+        let named = scan_for_layer_filter(
+            b"LAYERFILTER001::\x00ALL=1,2,256\x00LAYERFILTER000::\x00LAYCUR=20\
+              \x00ACTIVELAYERFILTER::\x00LAYCUR\x00",
+        );
+        assert_eq!(named.default_filter(), Some("LAYCUR"));
+
+        // A name that is not declared falls back to the first declared filter,
+        // exactly like the combo box that keeps index 0 after a failed findText.
+        let unknown = LayerInfo {
+            active: "NOPE".to_owned(),
+            filters: declared.filters.clone(),
+        };
+        assert_eq!(unknown.default_filter(), Some("ALL"));
+
+        assert_eq!(LayerInfo::default().default_filter(), None);
     }
 
     #[test]

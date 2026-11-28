@@ -65,7 +65,10 @@ array of `{ "name", "layer": [...] }` objects plus `"active-layer-filter"`, and 
 `Part` with a `LAYER::` tag reports it as `"layer": [...]`. `scan_for_layer` and
 `scan_for_layer_filter` parse those streams, and `jt::model` reads the very same
 ones to decide what an export keeps — but a dump is never filtered: it reports
-every filter, every tag and every part, whatever the export does with them. See
+every filter, every tag and every part, whatever the export does with them.
+`scan_for_layer_filter` returns a `LayerInfo`, and its `default_filter()` is the
+one rule for the filter a viewer shows (the active name, else the first declared
+one) that the viewer, `ferrojt convert` and `ferrojt write` share. See
 [jt-reader.md](jt-reader.md).
 
 ## Comparison rules

@@ -315,6 +315,30 @@ Upload with `python -m twine upload dist\*`.
   unfiltered. No sample names an active filter, so every sample exports
   unfiltered by default and the pinned counts are unchanged — a drop needs a
   named filter or the synthetic fixture in `jt/model.rs`.
+- **The *displayed* filter is a different rule, and it lives once.**
+  `LayerInfo::default_filter()` (`jt/dump.rs`, next to the struct) is the filter a
+  JT viewer ends up showing: `active` when it names a declared filter, otherwise
+  `filters.keys().next()` — the combo box does `findText(ACTIVELAYERFILTER::)`,
+  fails, and stays at index 0 (`JTGui_MainWindow.cxx:475-493`). It is reached from
+  the file through `JtFile::default_layer_filter()` (`jt/model.rs`, `None` when the
+  file declares nothing) and is what **`ferrojt-viewer`, `ferrojt-cli convert` and
+  `ferrojt-cli write` open a file with**: `cli.rs::jt_model(file, name, no_filter)`
+  resolves it for `convert` and for the `write --flatten` model path, the rewriter
+  path of `write` resolves the same name into `WriteOptions::layer_filter`, and both
+  commands print `layer filter: NAME (the default of the file)` when the flag was
+  not given. `to_model()`, the Python `layer_filter=` keyword and the library
+  `WriteOptions` stay on the stricter export rule above — that is why every pinned
+  count (1/12, 2/617, 2/486, 106/129067) still passes: the fallback name is `ALL`
+  for both 9.5 samples and `ALL` accepts `1..256`. Pinned by
+  `the_default_filter_is_the_active_one_or_the_first_declared_one` (`jt/dump.rs`),
+  `a_viewer_falls_back_to_the_first_declared_filter` (`jt/model.rs` — it also
+  asserts the export default still filters nothing) and
+  `the_default_layer_filter_is_the_one_of_the_file` (`cli.rs`). On
+  `C:\Data\CLA_EXPORT_JR\fmsr_e1e57970…----.jt` the new CLI default is
+  `DAI_MASS_PROPERTIES` and converts **1 323 966** triangles against **1 526 194**
+  with `--no-layer-filter` and **202 228** with `OUTPUT_LINKED_GEOMETRY` — the
+  first is what JT2Go draws. `write` on a sample is byte-identical with the default
+  and with `--no-layer-filter` (proved by digest for block-9.5).
 - **The server sample's "36 empty representations" were a decode failure, not
   empty shapes.** `SampleJT_Server.jt` has one shape (file-view representation
   id 164, reached from many nodes) whose topological stream could not be read, so
@@ -662,8 +686,9 @@ Upload with `python -m twine upload dist\*`.
   "Layer filter" `ComboBox` above the filter box listing `All layers` plus every
   `LAYERFILTERnnn::` name in sorted order, and `load()` preselects the file's
   `ACTIVELAYERFILTER::` or — when it is empty/undeclared — the **first declared
-  filter**, the same fallback as the JT Layer combo box (`layer_choices()` in
-  `main.rs`; no combo at all when the file declares no filter). `load()` builds
+  filter**, via `LayerInfo::default_filter()` so the CLI and the viewer share one
+  rule (`layer_choices()` in `main.rs`; no combo at all when the file declares no
+  filter). `load()` builds
   with the new `JtFile::to_model_unfiltered_with_all_lods()` (returns `Model`,
   not `Result`) and `SceneGraph::layer_info()` → `LayerInfo { active, filters:
   BTreeMap<String, Vec<u32>> }` (re-exported from `ferrojt::jt`); `node_extras`
@@ -681,8 +706,9 @@ Upload with `python -m twine upload dist\*`.
   Proof on `C:\Data\CLA_EXPORT_JR\fmsr_e1e57970…----.jt` (103 MB): it declares
   `DAI_MASS_PROPERTIES`/`FINAL_PART` (both `[56857504, 64931406]`) and
   `OUTPUT_LINKED_GEOMETRY` (`[36618122, 37206612]`) with **no** active filter,
-  and two Parts tagged `[1, 36618122]` / `[1, 56857504]` — the preselected first
-  filter hides exactly the second one, which is what JT2Go shows as FINAL PART.
+  and two Parts tagged `[1, 36618122]` / `[1, 56857504]` — the filter
+  `default_filter()` preselects hides exactly the second one, which is what JT2Go
+  shows as FINAL PART.
   The state is reproducible like `--camera`: `-l, --layer-filter NAME` and
   `-A, --all-layers` in `cli.rs` (they contradict each other → parse error),
   applied after `load()` by `App::select_layer_filter` through

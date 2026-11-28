@@ -431,8 +431,9 @@ const ALL_LAYERS: &str = "All layers";
 ///
 /// Entries are `All layers` followed by every filter the file declares, in
 /// the order the file keeps them (sorted, like the reference tooling). The
-/// default is the filter named by `ACTIVELAYERFILTER::` when that name is
-/// declared, and otherwise the first declared filter: the classic JT viewer
+/// selected entry is `LayerInfo::default_filter`, the filter a viewer opens the
+/// file with: the one named by `ACTIVELAYERFILTER::` when that name is
+/// declared, and otherwise the first declared filter — the classic JT viewer
 /// combo box does `findText(active)` and stays at index 0 when the file names
 /// no active filter, which is why JT2Go opens a Teamcenter export showing only
 /// its FINAL PART. A file that declares no filters gets no combo at all
@@ -443,11 +444,11 @@ fn layer_choices(info: Option<&LayerInfo>) -> (Vec<String>, usize) {
     };
     let mut entries = vec![ALL_LAYERS.to_string()];
     entries.extend(info.filters.keys().cloned());
-    let active = info
-        .filters
-        .keys()
-        .position(|name| !info.active.is_empty() && *name == info.active);
-    (entries, active.map_or(1, |found| found + 1))
+    let selected = info
+        .default_filter()
+        .and_then(|name| entries.iter().position(|entry| entry == name))
+        .unwrap_or(1);
+    (entries, selected)
 }
 
 /// What is on screen and what the file declares, e.g.

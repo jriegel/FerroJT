@@ -173,10 +173,10 @@ on.
 
 `--flatten` merges the export into **one single mesh**: the transform of every
 node is applied to the coordinates, an instantiated part is repeated once per
-placement, and the result is one node holding one mesh. The selection an export
-applies by default does not change — the active layer filter and the finest LOD
-tier that has geometry — so `--layer-filter` and `--no-layer-filter` work exactly
-as they do without `--flatten`. Materials survive as one group per contiguous run
+placement, and the result is one node holding one mesh. The selection the command
+applies by default does not change — the layer filter of the file and the finest
+LOD tier that has geometry — so `--layer-filter` and `--no-layer-filter` work
+exactly as they do without `--flatten`. Materials survive as one group per contiguous run
 of same-shaded geometry, and a mesh keeps its normals when the file has them and
 gets flat ones where it does not. Because the merge is a transform of the neutral
 model rather than a special writer, it works for every output format:
@@ -197,9 +197,10 @@ screw sitting on it is no longer a closed two-manifold: such a file lands on the
 JT 8.x representation on its own, and naming a 9.x or 10.x revision instead asks
 for the impossible and is refused.
 
-`write` rebuilds the file as JT. It applies the same selection an export
-applies — the finest tier below a range LOD and the active layer filter —
-unless `--all-lods` or `--no-layer-filter` says otherwise, and it copies every
+`write` rebuilds the file as JT. It applies the finest tier below a range LOD and
+the same layer filter `convert` applies — the one the file declares active, or its
+first declared filter when that is unset — unless `--all-lods` or
+`--no-layer-filter` says otherwise, and it copies every
 segment but the scene graph out of the source unchanged. The result is re-read
 and reported, so the second line of output says what the filters cost.
 
@@ -266,7 +267,13 @@ switches the affected parts off in the viewport; the tree still lists every node
 and switching back shows the geometry again without re-reading the file. The same
 state can be asked for on the command line, so a view of a given layer set is
 reproducible: `--layer-filter "FINAL PART"` opens with that filter and
-`--all-layers` opens with nothing gated.
+`--all-layers` opens with nothing gated. `ferrojt convert` and `ferrojt write`
+pick the same filter as that list does by default, so a converted file holds the
+parts the viewer shows. `ferrojt convert` and `ferrojt write`
+open a JT file with the filter this list selects by default, so a converted file
+holds the parts the viewer shows. `ferrojt convert` and `ferrojt write`
+open a JT file with the filter this list selects by default, so a converted file
+holds the parts the viewer shows.
 
 Hiding a node or filtering the tree never removes it from the graph: a hidden
 subtree keeps its rows, its place in the tree and its selection, and `View All`
@@ -647,7 +654,10 @@ matrix instead.
   meta data and tags each part with the layers it belongs to; an export drops the
   geometry of a part whose layers the active filter does not accept, but keeps
   every node of the scene graph. A file without layer information exports all of
-  its parts, and a dump always shows everything.
+  its parts, and a dump always shows everything. The two binaries that show a file
+  to a person — the viewer and `ferrojt convert` / `write` — instead open it with
+  the filter a JT viewer would have selected, the active name or else the first
+  declared one, which is the part set the CAD tool draws.
 * **Flatten is a transform of the model, not a writer.** [`Model::flattened()`](crates/ferrojt/src/model/flatten.rs)
   walks the graph once, composes the transforms down to the geometry, expands an
   instanced subtree once per placement and returns one node with one mesh; every

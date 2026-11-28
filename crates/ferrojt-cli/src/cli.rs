@@ -106,9 +106,11 @@ pub struct ConvertArgs {
     #[arg(long, value_name = "VERSION", value_parser = parse_jt_version)]
     pub jt_version: Option<JtVersion>,
 
-    /// Named layer filter to apply. Defaults to the filter the file declares
-    /// as active, and to no filter at all when the file leaves that unset. Only
-    /// a JT input declares layer filters.
+    /// Named layer filter to apply. Without this the filter of the file is used:
+    /// the one it declares as active, or its first declared filter when the file
+    /// leaves that unset — the state a JT viewer opens the file with. A file
+    /// that declares no filter exports every part, as does `--no-layer-filter`.
+    /// Only a JT input declares layer filters.
     #[arg(long, value_name = "NAME", conflicts_with = "no_layer_filter")]
     pub layer_filter: Option<String>,
 
@@ -154,8 +156,9 @@ pub struct WriteArgs {
     #[arg(long)]
     pub all_lods: bool,
 
-    /// Named layer filter to apply. Defaults to the filter the file declares
-    /// as active, and to no filter at all when the file leaves that unset.
+    /// Named layer filter to apply. Without this the filter of the file is used:
+    /// the one it declares as active, or its first declared filter when the file
+    /// leaves that unset, which is what `convert` does as well.
     #[arg(long, value_name = "NAME", conflicts_with = "no_layer_filter")]
     pub layer_filter: Option<String>,
 
@@ -351,16 +354,14 @@ pub fn convert(args: &ConvertArgs) -> Result<()> {
 
     // The layer filters are a JT feature and only the JT reader knows the level
     // of detail of a representation, so a JT input goes through that reader;
-    // every other input arrives as a neutral model.
+    // every other input arrives as a neutral model. The filter that ended up
+    // deciding is reported below.
+    let mut applied_filter: Option<String> = None;
     let model = if Format::detect(&args.input) == Format::Jt {
         let file = jt_file(&args.input)?;
-        if args.no_layer_filter {
-            file.to_model_unfiltered()
-        } else if let Some(name) = args.layer_filter.as_deref() {
-            file.to_model_with_filter(name)?
-        } else {
-            file.to_model()
-        }
+        let (model, applied) = jt_model(&file, args.layer_filter.as_deref(), args.no_layer_filter)?;
+        applied_filter = applied;
+        model
     } else {
         if args.layer_filter.is_some() || args.no_layer_filter {
             bail!(
@@ -401,6 +402,14 @@ pub fn convert(args: &ConvertArgs) -> Result<()> {
             format.to_string()
         }
     );
+    if let Some(name) = applied_filter.as_deref() {
+        let note = if args.layer_filter.is_some() {
+            ""
+        } else {
+            " (the default of the file)"
+        };
+        println!("    layer filter: {name}{note}");
+    }
     if args.flatten {
         println!(
             "    merged into {} mesh with {} triangles and {} material{}",
@@ -411,6 +420,31 @@ pub fn convert(args: &ConvertArgs) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The model of a JT input and the layer filter that decided it.
+///
+/// An explicit `name` wins. Without one the filter is the one an interactive
+/// viewer opens the file with: the filter named by `ACTIVELAYERFILTER::` when
+/// the file declares it, and otherwise its first declared filter — the state
+/// the JT viewers of the CAD world land on, so a conversion without arguments
+/// exports what those viewers show. A file that declares no filter at all keeps
+/// every part, and so does `no_filter`.
+fn jt_model(
+    file: &ferrojt::jt::JtFile,
+    name: Option<&str>,
+    no_filter: bool,
+) -> ferrojt::Result<(Model, Option<String>)> {
+    if no_filter {
+        return Ok((file.to_model_unfiltered(), None));
+    }
+    let Some(name) = name
+        .map(str::to_owned)
+        .or_else(|| file.default_layer_filter())
+    else {
+        return Ok((file.to_model(), None));
+    };
+    Ok((file.to_model_with_filter(&name)?, Some(name)))
 }
 
 /// The revision a written JT file ended up at.
@@ -429,10 +463,19 @@ pub fn write(args: &WriteArgs) -> Result<()> {
         bail!("{} exists; pass --force to overwrite", output.display());
     }
 
+    // Same default as `convert`: the filter the file points at itself, so a
+    // rewrite without arguments keeps what a JT viewer shows.
+    let applied_filter = if args.no_layer_filter {
+        None
+    } else {
+        args.layer_filter
+            .clone()
+            .or_else(|| file.default_layer_filter())
+    };
     let options = ferrojt::jt::WriteOptions {
         all_lods: args.all_lods,
         no_layer_filter: args.no_layer_filter,
-        layer_filter: args.layer_filter.clone(),
+        layer_filter: applied_filter.clone(),
         compress: args.compress,
         version: args.jt_version,
     };
@@ -440,13 +483,11 @@ pub fn write(args: &WriteArgs) -> Result<()> {
     if args.flatten {
         // The merged mesh has no scene graph to re-serialise, so this is the
         // export writer: the model of the file, merged, written from scratch.
-        let model = if let Some(name) = args.layer_filter.as_deref() {
+        let model = if let Some(name) = applied_filter.as_deref() {
             file.to_model_with_filter(name)
                 .map_err(|err| map_error(&args.input, err))?
-        } else if args.no_layer_filter {
-            file.to_model_unfiltered()
         } else {
-            file.to_model()
+            file.to_model_unfiltered()
         };
         let model = model.flattened();
         ferrojt::jt::model_to_file(&model, &output, args.jt_version)
@@ -473,6 +514,14 @@ pub fn write(args: &WriteArgs) -> Result<()> {
         after.1,
         written.toc.len()
     );
+    if let Some(name) = applied_filter.as_deref() {
+        let note = if args.layer_filter.is_some() {
+            ""
+        } else {
+            " (the default of the file)"
+        };
+        println!("    layer filter: {name}{note}");
+    }
     if !args.flatten && before != after {
         println!(
             "  filtered: {} nodes and {} representations dropped",
@@ -740,6 +789,50 @@ mod tests {
             clap::error::ErrorKind::ArgumentConflict,
             "{error}"
         );
+    }
+
+    /// Without an argument a conversion applies the filter the file points at
+    /// itself — the state a JT viewer opens the file with — and says so.
+    #[test]
+    fn the_default_layer_filter_is_the_one_of_the_file() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("the workspace root")
+            .join("data")
+            .join("ExampleFiles");
+
+        // The NX samples declare ALL (layers 1..256) and LAYCUR, and leave
+        // ACTIVELAYERFILTER:: empty, so the first declared filter decides.
+        let block = sample(&root, "example_block_jt9.5.jt");
+        let (model, applied) = jt_model(&block, None, false).expect("the default resolves");
+        assert_eq!(applied.as_deref(), Some("ALL"));
+        assert_eq!(
+            model.meshes.len(),
+            block.to_model_unfiltered().meshes.len(),
+            "ALL covers every layer the sample uses"
+        );
+
+        // A name on the command line wins, and an undeclared name is refused.
+        let (_, applied) = jt_model(&block, Some("LAYCUR"), false).expect("LAYCUR is declared");
+        assert_eq!(applied.as_deref(), Some("LAYCUR"));
+        let error = jt_model(&block, Some("NOPE"), false).expect_err("NOPE is not declared");
+        assert!(error.to_string().contains("ALL"), "{error}");
+
+        let (_, applied) = jt_model(&block, None, true).expect("unfiltered");
+        assert_eq!(applied, None, "--no-layer-filter applies nothing");
+
+        // A file without any filter declaration keeps everything and reports
+        // nothing.
+        let plain = sample(&root, "example_block_jt8.1.jt");
+        let (model, applied) = jt_model(&plain, None, false).expect("the default resolves");
+        assert_eq!(applied, None);
+        assert_eq!(model.meshes.len(), 1);
+    }
+
+    /// Opens a sample of the repository for a test.
+    fn sample(root: &Path, name: &str) -> ferrojt::jt::JtFile {
+        ferrojt::jt::JtFile::open(root.join(name)).expect("the sample opens")
     }
 
     /// Several files become one JSON array, which is what the reference tool

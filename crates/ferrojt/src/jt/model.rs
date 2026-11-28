@@ -418,6 +418,24 @@ impl JtFile {
         Ok(self.build_model(filter.as_ref(), false))
     }
 
+    /// The filter a viewer opens this file with, by name.
+    ///
+    /// This is [`LayerInfo::default_filter`] of the graph: the filter named by
+    /// `ACTIVELAYERFILTER::` when the file declares it, and otherwise the first
+    /// declared filter. `None` when the file declares no filter at all.
+    ///
+    /// Note that this is not the filter [`JtFile::to_model`] applies — an export
+    /// filters nothing when no active filter is named, see
+    /// [`JtFile::layer_filter`]. A viewer and the command line default to this
+    /// one so that they show what the JT viewers of the CAD world show.
+    #[must_use]
+    pub fn default_layer_filter(&self) -> Option<String> {
+        self.lsg
+            .as_ref()
+            .and_then(|graph| graph.layer_info())
+            .and_then(|info| info.default_filter().map(str::to_owned))
+    }
+
     /// The filter an export uses, `None` when nothing is to be filtered.
     ///
     /// `name` selects one of the filters the file declares. `None` asks for
@@ -1549,6 +1567,30 @@ mod tests {
         let extras = model.extras.expect("the model carries extras");
         assert_eq!(extras["layer_filter"]["name"], "LAYCUR");
         assert_eq!(extras["layer_filter"]["layers"], json!([20]));
+    }
+
+    /// The filter an interactive viewer opens the file with is not the filter an
+    /// export applies: without an active name the viewer lands on the first
+    /// declared filter, while an export keeps every part.
+    #[test]
+    fn a_viewer_falls_back_to_the_first_declared_filter() {
+        let file = fixture(Some(FILTERS), Some(TAG));
+        assert_eq!(file.default_layer_filter().as_deref(), Some("ALL"));
+        assert_eq!(
+            file.layer_filter(None).expect("the fixture resolves"),
+            None,
+            "the export default still filters nothing"
+        );
+
+        let named = fixture(Some(ACTIVE_FILTERS), Some(TAG));
+        assert_eq!(named.default_layer_filter().as_deref(), Some("LAYCUR"));
+
+        let bare = fixture(None, Some(TAG));
+        assert_eq!(
+            bare.default_layer_filter(),
+            None,
+            "a file without filters has nothing to select"
+        );
     }
 
     #[test]

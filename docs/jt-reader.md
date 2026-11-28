@@ -227,6 +227,13 @@ scanning, and FerroJT mirrors the result:
   example Teamcenter) name a publication or wireframe filter first, and applying
   it silently hides the geometry the CAD viewer itself draws. An unknown name is
   an `Error::Invalid` that lists the available filters.
+* `JtFile::default_layer_filter()` answers a different question — *which filter is
+  the viewer showing?* It is `LayerInfo::default_filter()`: the active name when it
+  is declared, otherwise the alphabetically first declared filter. That is where
+  the JT Layer combo box lands when its `findText` fails, so it is the part set
+  Siemens JT2Go draws. `ferrojt convert` and `ferrojt write` open a file with that
+  filter and print which one they applied; the library exports keep the stricter
+  rule above, so `to_model()` still never hides geometry by itself.
 * `build_node` gates `Node::Part` only: a part whose tag shares no layer with
   the filter contributes no geometry and no children. Everything else —
   `Partition`, `MetaData`, `LOD`, `RangeLOD`, `Group`, `Instance` — is never
@@ -246,7 +253,12 @@ gate parts, which is what the synthetic fixture in `jt/model.rs` covers. Real
 CAD exports are the case that matters: a Teamcenter export typically declares
 `DMU (DMU)`, `Additional Publications` or a `[WIREFRAME]` variant and leaves the
 active name empty, so the default export shows the whole assembly while
-selecting one of those names deliberately hides parts of it.
+selecting one of those names deliberately hides parts of it. The CLI is the other
+way round: it opens such a file with the filter its viewer would have selected,
+which is the part set the CAD tool itself draws — on
+`C:\Data\CLA_EXPORT_JR\fmsr_e1e57970…----.jt` that is `DAI_MASS_PROPERTIES`
+(`FINAL_PART` names the same layers) and it keeps 1 323 966 of the 1 526 194
+triangles the file holds, exactly what JT2Go shows.
 
 ## The file view (`JtLsg` / `JtNode` / `JtMesh` / `JtArray`)
 

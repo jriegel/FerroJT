@@ -111,6 +111,10 @@ two filters:
   default the filter the file declares active in `ACTIVELAYERFILTER::` is
   applied, and nothing at all when that value is empty;
   `no_layer_filter` writes every part, and `layer_filter` names another one.
+  The `write` command asks one step further and passes
+  `JtFile::default_layer_filter()` when its own `--layer-filter` is unset, so a
+  rebuild keeps the parts the JT viewer of the file shows — see
+  [jt-reader.md](jt-reader.md).
 
 Nodes are never dropped, only geometry — the tree of the file keeps its shape.
 A subtree reached more than once (an `Instance` and its target) is kept once, so
