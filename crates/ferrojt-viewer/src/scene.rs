@@ -16,7 +16,7 @@
 
 use std::collections::HashSet;
 
-use ferrojt::model::{Aabb, Material, Model, Transform};
+use ferrojt::model::{Aabb, Material, Model, Node as ModelNode, Transform};
 use kiss3d::prelude::*;
 
 use crate::meshes::Decoded;
@@ -37,12 +37,15 @@ pub struct Row {
     pub depth: usize,
     /// Display name.
     pub name: String,
-    /// Source class of the node, e.g. `JtPart`.
+    /// Source class of the node, e.g. `Part`.
     pub kind: String,
     /// `true` if the row has child rows.
     pub has_children: bool,
     /// Number of mesh instances attached at this node.
     pub instances: usize,
+    /// Layer numbers the node is tagged with (`LAYER::` in its key/value
+    /// stream); empty for a node that carries no tag.
+    pub layers: Vec<u32>,
 }
 
 /// One level-of-detail branch of the scene graph.
@@ -98,6 +101,11 @@ pub struct ViewerScene {
     lod_groups: Vec<LodGroup>,
     /// Tier rows currently switched off by the level-of-detail selection.
     lod_hidden: HashSet<usize>,
+    /// Rows the current layer filter switches off.
+    layer_hidden: HashSet<usize>,
+    /// `lod_hidden` and `layer_hidden` together: what `row_drawn` consults.
+    /// Kept in step whenever either one changes.
+    hidden: HashSet<usize>,
     /// `true` while the tier of a group follows its size on screen.
     auto_lod: bool,
 }
@@ -114,6 +122,8 @@ impl Default for ViewerScene {
             selected: None,
             lod_groups: Vec::new(),
             lod_hidden: HashSet::new(),
+            layer_hidden: HashSet::new(),
+            hidden: HashSet::new(),
             auto_lod: true,
         }
     }
@@ -185,6 +195,7 @@ impl ViewerScene {
                 kind: model_node.kind.clone().unwrap_or_default(),
                 has_children: !model_node.children.is_empty(),
                 instances: model_node.instances.len(),
+                layers: layer_tags(model_node),
             });
             scene.visible.push(true);
             scene.child_rows.push(Vec::new());
@@ -258,7 +269,7 @@ impl ViewerScene {
     /// stack.
     pub fn drawn_triangle_count(&self) -> usize {
         let counts: Vec<usize> = self.slots.iter().map(|slot| slot.triangles).collect();
-        drawn_triangle_count(&self.rows, &self.visible, &self.lod_hidden, &counts)
+        drawn_triangle_count(&self.rows, &self.visible, &self.hidden, &counts)
     }
 
     /// Triangles the file would draw with every tier of every stack visible.
@@ -431,10 +442,28 @@ impl ViewerScene {
         self.visible.get(id).copied().unwrap_or(true)
     }
 
-    /// `false` when a row or one of its ancestors is hidden, or when the row is
-    /// a tier of a level-of-detail stack that is not the selected one.
+    /// `false` when a row or one of its ancestors is hidden, when the row is
+    /// a tier of a level-of-detail stack that is not the selected one, or when
+    /// the current layer filter switches the row off.
     pub fn is_drawn(&self, id: usize) -> bool {
-        row_drawn(id, &self.rows, &self.visible, &self.lod_hidden)
+        row_drawn(id, &self.rows, &self.visible, &self.hidden)
+    }
+
+    /// Switch the layer filter the outliner shows.
+    ///
+    /// `layers` are the layer numbers of the selected filter; `None` shows
+    /// every layer. Only rows that tag a `Part` with layers the filter does
+    /// not name are switched off — the same rule the library applies when it
+    /// filters an export: an untagged node and every other JT class survive.
+    /// The geometry stays loaded either way, so selecting another filter (or
+    /// none) shows the part again without re-reading the file.
+    pub fn set_layer_filter(&mut self, layers: Option<&[u32]>) {
+        self.layer_hidden = match layers {
+            Some(layers) => layer_hidden_rows(&self.rows, layers),
+            None => HashSet::new(),
+        };
+        self.refresh_hidden();
+        self.apply_all_visibility();
     }
 
     /// Triangles attached at a row, not counting its children.
@@ -493,6 +522,17 @@ impl ViewerScene {
     /// its stack and nothing above it is hidden.
     fn apply_lod_state(&mut self) {
         self.lod_hidden = hidden_tiers(&self.lod_groups);
+        self.refresh_hidden();
+        self.apply_all_visibility();
+    }
+
+    /// Recompute the union the draw test consults.
+    fn refresh_hidden(&mut self) {
+        self.hidden = self.lod_hidden.union(&self.layer_hidden).copied().collect();
+    }
+
+    /// Push the effective visibility of every row into the kiss3d graph.
+    fn apply_all_visibility(&mut self) {
         for id in 0..self.slots.len() {
             let drawn = self.is_drawn(id);
             self.slots[id].group.clone().set_visible(drawn);
@@ -844,6 +884,41 @@ fn row_drawn(id: usize, rows: &[Row], visible: &[bool], hidden: &HashSet<usize>)
     true
 }
 
+/// The layer numbers a model node carries in its extras, as the library
+/// stores them under `extras["layers"]`.
+fn layer_tags(node: &ModelNode) -> Vec<u32> {
+    node.extras
+        .as_ref()
+        .and_then(|extras| extras.get("layers"))
+        .and_then(serde_json::Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(|value| value.as_u64().map(|n| n as u32))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Rows the layer filter `layers` switches off.
+///
+/// A row is off when its node is a `Part`, carries a layer tag, and shares no
+/// layer number with the filter — exactly the rule [`ferrojt::jt`] applies to
+/// an export, and what the classic JT viewer's filter does to a part node.
+/// Untagged parts survive: many files put the tag on the node an instance
+/// points at rather than on the part, and hiding everything untagged would
+/// empty such a file.
+fn layer_hidden_rows(rows: &[Row], layers: &[u32]) -> HashSet<usize> {
+    rows.iter()
+        .filter(|row| {
+            row.kind == "Part"
+                && !row.layers.is_empty()
+                && !row.layers.iter().any(|layer| layers.contains(layer))
+        })
+        .map(|row| row.id)
+        .collect()
+}
+
 /// Triangles on screen: the rows that are drawn, at their own cost.
 fn drawn_triangle_count(
     rows: &[Row],
@@ -1005,6 +1080,7 @@ mod tests {
             kind: "RangeLOD".to_string(),
             has_children: true,
             instances: 0,
+            layers: Vec::new(),
         }];
         let mut child_rows = vec![Vec::new()];
         for tier in 0..tiers {
@@ -1019,6 +1095,7 @@ mod tests {
                 kind: "Group".to_string(),
                 has_children: true,
                 instances: 0,
+                layers: Vec::new(),
             });
             rows.push(Row {
                 id: shape,
@@ -1029,6 +1106,7 @@ mod tests {
                 kind: "Shape".to_string(),
                 has_children: false,
                 instances: 1,
+                layers: Vec::new(),
             });
             child_rows.push(vec![shape]);
             child_rows.push(Vec::new());
@@ -1232,5 +1310,65 @@ mod tests {
         );
         // Deeper than the tree: nothing is closed.
         assert!(collapsed_below(&rows, &child_rows, 9).is_empty());
+    }
+
+    /// A `Part` whose layer tag shares nothing with the filter is switched off;
+    /// one that shares a layer stays, an untagged `Part` stays, and no other
+    /// class is ever gated.
+    #[test]
+    fn a_layer_filter_gates_only_tagged_parts_it_does_not_name() {
+        let mut rows = stacked_rows(1);
+        let rows = &mut rows.0;
+        let at = rows.len();
+        rows.push(Row {
+            id: at,
+            node: at,
+            parent: Some(0),
+            depth: 1,
+            name: "tagged off".to_string(),
+            kind: "Part".to_string(),
+            has_children: false,
+            instances: 0,
+            layers: vec![2],
+        });
+        rows.push(Row {
+            id: at + 1,
+            node: at + 1,
+            parent: Some(0),
+            depth: 1,
+            name: "tagged in".to_string(),
+            kind: "Part".to_string(),
+            has_children: false,
+            instances: 0,
+            layers: vec![1, 2],
+        });
+        rows.push(Row {
+            id: at + 2,
+            node: at + 2,
+            parent: Some(0),
+            depth: 1,
+            name: "untagged".to_string(),
+            kind: "Part".to_string(),
+            has_children: false,
+            instances: 0,
+            layers: Vec::new(),
+        });
+        rows.push(Row {
+            id: at + 3,
+            node: at + 3,
+            parent: Some(0),
+            depth: 1,
+            name: "tagged group".to_string(),
+            kind: "Group".to_string(),
+            has_children: false,
+            instances: 0,
+            layers: vec![2],
+        });
+        assert_eq!(
+            layer_hidden_rows(rows, &[1]),
+            [at].into_iter().collect::<HashSet<usize>>()
+        );
+        // Every layer named: nothing is hidden.
+        assert!(layer_hidden_rows(rows, &[1, 2]).is_empty());
     }
 }

@@ -648,7 +648,7 @@ Upload with `python -m twine upload dist\*`.
   with `jt::key_value_pairs(&handle_late_loads_meta(graph, node.late_loads()))` —
   that is the *whole* stream, `LAYER::`/`LAYERFILTERnnn::` plus `Name::`,
   `CAD_MASS::`, `Translation Date::` and whatever else the CAD system wrote.
-  `jt/model.rs::node_properties` stores it as `Node::extras["properties"]` (a
+  `jt/model.rs::node_extras` stores it as `Node::extras["properties"]` (a
   sorted map, `None` when empty so plain nodes and existing fixtures are
   unchanged). Neither exporter emits node extras (glTF `to_node` sets
   `extras: None`, USD reads only `model.extras["layer_filter"]`), so pinned
@@ -658,6 +658,49 @@ Upload with `python -m twine upload dist\*`.
   instance (plate1-9.5 → 6 `properties` objects) while the model keeps **one
   shared node**, and each map is paired with the node class so a set cannot be
   credited to the wrong node.
+- **The viewer gates layers itself, the model stays whole.** The outliner has a
+  "Layer filter" `ComboBox` above the filter box listing `All layers` plus every
+  `LAYERFILTERnnn::` name in sorted order, and `load()` preselects the file's
+  `ACTIVELAYERFILTER::` or — when it is empty/undeclared — the **first declared
+  filter**, the same fallback as the JT Layer combo box (`layer_choices()` in
+  `main.rs`; no combo at all when the file declares no filter). `load()` builds
+  with the new `JtFile::to_model_unfiltered_with_all_lods()` (returns `Model`,
+  not `Result`) and `SceneGraph::layer_info()` → `LayerInfo { active, filters:
+  BTreeMap<String, Vec<u32>> }` (re-exported from `ferrojt::jt`); `node_extras`
+  (renamed from `node_properties`) also stores `Node::extras["layers"]`, the
+  `LAYER::` tags of that node. Switching never rebuilds the scene:
+  `ViewerScene::set_layer_filter(Option<&[u32]>)` recomputes `layer_hidden`, a
+  **cached union** `lod_hidden ∪ layer_hidden` in `ViewerScene::hidden` that
+  `is_drawn` and `drawn_triangle_count` consult (`refresh_hidden()`;
+  `apply_lod_state()` now calls `apply_all_visibility()` so both gates always
+  reach the kiss3d nodes). `layer_hidden_rows` gates **only** rows whose `kind`
+  is `Part` **and** that carry at least one tag — an untagged part is kept, the
+  same deliberate deviation as the library, and `row_drawn` walks the whole
+  ancestor chain so hiding a `Part` hides its `Shape` descendants. `Row` gained
+  `layers: Vec<u32>` (three `stacked_rows` fixtures need `layers: Vec::new()`).
+  Proof on `C:\Data\CLA_EXPORT_JR\fmsr_e1e57970…----.jt` (103 MB): it declares
+  `DAI_MASS_PROPERTIES`/`FINAL_PART` (both `[56857504, 64931406]`) and
+  `OUTPUT_LINKED_GEOMETRY` (`[36618122, 37206612]`) with **no** active filter,
+  and two Parts tagged `[1, 36618122]` / `[1, 56857504]` — the preselected first
+  filter hides exactly the second one, which is what JT2Go shows as FINAL PART.
+  The state is reproducible like `--camera`: `-l, --layer-filter NAME` and
+  `-A, --all-layers` in `cli.rs` (they contradict each other → parse error),
+  applied after `load()` by `App::select_layer_filter` through
+  `layer_entry_index()` (exact, then case-insensitive; an unknown name keeps the
+  file's default and appends the known filters to the status line). The viewer
+  spells the second one `--all-layers`, not `ferrojt-cli`'s `--no-layer-filter`,
+  because here it gates **visibility** of an already loaded model, not what a
+  written file contains.
+- **`target\viewer_shot.py OUT.png [--settle N] -- <viewer args>` launches the
+  viewer itself and captures its window** — a viewer started from a `powershell`
+  tool call is killed when that shell exits, so launch, wait and capture must be
+  one detached process (`creationflags=DETACHED_PROCESS|CREATE_NEW_PROCESS_GROUP`).
+  Filter the pid's windows by `IsWindowVisible` **and** width > 100 (winit also
+  creates a 1×1 invisible window), `PrintWindow` from **user32** (the GDI helpers
+  from gdi32), then re-poll the rect after the load wait — a 103 MB file needs
+  ~40 s after the window appears. The PNG is written by hand from the DIB
+  (open3d refuses BMP). `target\cla_viewer_shot.py` only capture-**attaches** to
+  an already running viewer, which it cannot start.
 - **`ferrojt-viewer` now depends on `serde_json`** (workspace) — the detail pane
   walks `Node::extras`. `Painter::hline(x_range, y, stroke)` takes the **x range
   first**, and a `format!` placeholder cannot contain a call expression, so the

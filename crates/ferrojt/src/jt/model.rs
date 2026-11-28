@@ -393,6 +393,20 @@ impl JtFile {
         self.build_model(None, false)
     }
 
+    /// Translate the file into a [`Model`] that keeps every part and every
+    /// level of detail.
+    ///
+    /// This combines [`JtFile::to_model_unfiltered`] and
+    /// [`JtFile::to_model_with_all_lods`]: no part loses its geometry and no
+    /// range LOD loses a tier. A viewer that lets the user switch the layer
+    /// filter at run time needs this, because a part the current filter hides
+    /// must still carry the geometry that makes it show up again when another
+    /// filter is selected.
+    #[must_use]
+    pub fn to_model_unfiltered_with_all_lods(&self) -> Model {
+        self.build_model(None, true)
+    }
+
     /// Translate the file into a [`Model`] with one named layer filter.
     ///
     /// # Errors
@@ -909,8 +923,10 @@ fn build_node(
     // file keeps its metadata: `Name::`, `CAD_MASS::`, `LAYER::`, the layer
     // filters and whatever else the CAD system wrote. `jt::dump` prints that
     // object for parts and meta data only; the viewer shows it for every node,
-    // so it travels in `extras` and no exporter emits it.
-    out.extras = node_properties(graph, node);
+    // so it travels in `extras` and no exporter emits it. The parsed layer
+    // numbers travel next to the raw `LAYER::` string so that a consumer does
+    // not have to re-scan the stream to apply a layer filter.
+    out.extras = node_extras(graph, node);
 
     let drawn = match (node, filter) {
         (Node::Part(_), Some(filter)) => filter.keeps(&graph.layers_of(node)),
@@ -985,23 +1001,35 @@ fn build_node(
     index
 }
 
-/// The key/value metadata of a node, as `{"properties": {…}}`.
+/// The key/value metadata of a node, as `{"properties": {…}, "layers": […]}`.
 ///
 /// A node without late loads — or whose late loads point at PMI or shape
 /// segments rather than meta data — has no properties at all and yields `None`,
 /// which keeps the extras of the many plain nodes of a large assembly empty.
 /// The pairs are sorted by key so that the same file always produces the same
-/// document; `serde_json` is built without `preserve_order` anyway.
-fn node_properties(graph: &SceneGraph, node: &Node) -> Option<serde_json::Value> {
+/// document; `serde_json` is built without `preserve_order` anyway. The
+/// `layers` member is only present when the stream carries a `LAYER::` tag,
+/// holding the same numbers [`SceneGraph::layers_of`] answers with.
+fn node_extras(graph: &SceneGraph, node: &Node) -> Option<serde_json::Value> {
     if node.late_loads().is_empty() {
         return None;
     }
-    let pairs = key_value_pairs(&handle_late_loads_meta(graph, node.late_loads()));
+    let stream = handle_late_loads_meta(graph, node.late_loads());
+    if stream.is_empty() {
+        return None;
+    }
+    let pairs = key_value_pairs(&stream);
     if pairs.is_empty() {
         return None;
     }
     let properties: BTreeMap<String, String> = pairs.into_iter().collect();
-    Some(json!({ "properties": properties }))
+    let mut extras = serde_json::Map::new();
+    extras.insert("properties".to_owned(), json!(properties));
+    let layers = scan_for_layer(&stream);
+    if !layers.is_empty() {
+        extras.insert("layers".to_owned(), json!(layers));
+    }
+    Some(serde_json::Value::Object(extras))
 }
 
 /// Where a node sits in the level of detail stack of a range LOD.
@@ -1669,6 +1697,53 @@ mod tests {
         assert!(
             model.nodes[0].extras.is_none(),
             "the root has no late loads"
+        );
+    }
+
+    /// A node tagged with `LAYER::` also carries the parsed layer numbers,
+    /// so a consumer can apply a filter without scanning the stream again.
+    #[test]
+    fn the_layer_tag_of_a_node_travels_in_its_extras() {
+        let file = fixture(Some(FILTERS), Some(TAG));
+        let model = file.to_model();
+
+        let tagged = node_index(&model, "tagged.part");
+        let extras = model.nodes[tagged]
+            .extras
+            .as_ref()
+            .expect("the tagged part extras");
+        assert_eq!(extras["layers"], json!([1]));
+
+        // The meta data node declares filters but carries no layer tag itself.
+        let meta = node_index(&model, "MetaData");
+        let extras = model.nodes[meta].extras.as_ref().expect("meta data extras");
+        assert!(extras.get("layers").is_none());
+    }
+
+    /// The unfiltered all-levels-of-detail model keeps every part even when
+    /// the file names an active filter, which is what a viewer needs to be
+    /// able to switch the filter after the file was loaded.
+    #[test]
+    fn an_unfiltered_all_lods_model_keeps_every_part() {
+        let file = fixture(Some(ACTIVE_FILTERS), Some(TAG));
+        assert_eq!(
+            file.to_model().meshes.len(),
+            1,
+            "the active filter drops the tagged part"
+        );
+        assert_eq!(
+            file.to_model_with_all_lods().meshes.len(),
+            1,
+            "loading every LOD does not lift the filter"
+        );
+
+        let model = file.to_model_unfiltered_with_all_lods();
+        assert_eq!(model.meshes.len(), 2, "nothing filtered, nothing dropped");
+        assert_eq!(model.nodes.len(), 5, "the graph keeps its shape");
+        let extras = model.extras.expect("the model carries extras");
+        assert!(
+            extras.get("layer_filter").is_none(),
+            "no filter means nothing to record"
         );
     }
 

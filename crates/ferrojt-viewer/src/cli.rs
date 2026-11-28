@@ -17,6 +17,11 @@ pub struct Options {
     pub path: Option<PathBuf>,
     /// The view to open it in.
     pub camera: Option<CameraPose>,
+    /// A layer filter to open the file with, by name. `None` keeps the default
+    /// the file itself asks for.
+    pub layer_filter: Option<String>,
+    /// `--all-layers` was asked for: every layer stays visible.
+    pub all_layers: bool,
     /// `--help` was asked for.
     pub help: bool,
 }
@@ -33,12 +38,19 @@ Options:
          (millimetres for a JT file). The top bar of the window shows the same
          text for the view you are looking at, and the C key prints it here, so
          a view can be quoted back on the command line.
+  -l, --layer-filter NAME
+         open FILE with the layer filter NAME applied instead of the one the
+         file asks for: the parts whose layers NAME does not name stay hidden.
+         The list above the outliner shows the same entries.
+  -A, --all-layers
+         open FILE with every layer visible, whatever the file declares.
   -h, --help
          print this text
 
 Examples:
   ferrojt-viewer data\\ExampleFiles\\example_block_jt9.5.jt
   ferrojt-viewer part.jt --camera \"eye 12.34,-56.78,90.12 at 1.23,4.56,7.89\"
+  ferrojt-viewer asm.jt --layer-filter \"FINAL PART\"
 ";
 
 /// Parse `args` — the command line **without** the program name.
@@ -55,6 +67,20 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
         };
         match flag {
             "-h" | "--help" => out.help = true,
+            "-A" | "--all-layers" => out.all_layers = true,
+            "-l" | "--layer-filter" => {
+                let value = match inline {
+                    Some(value) => value.to_string(),
+                    None => {
+                        let Some(value) = args.get(index) else {
+                            return Err("--layer-filter needs a value".to_string());
+                        };
+                        index += 1;
+                        value.clone()
+                    }
+                };
+                out.layer_filter = Some(value);
+            }
             "-c" | "--camera" => {
                 let value = match inline {
                     Some(value) => value.to_string(),
@@ -80,6 +106,9 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
             }
             _ => out.path = Some(PathBuf::from(arg)),
         }
+    }
+    if out.layer_filter.is_some() && out.all_layers {
+        return Err("--layer-filter and --all-layers contradict each other".to_string());
     }
     Ok(out)
 }
@@ -148,5 +177,35 @@ mod tests {
             parse(&args(&["m.jt", "--camera"])).expect_err("bad"),
             "--camera needs a value"
         );
+    }
+
+    #[test]
+    fn the_layer_filter_takes_its_value_attached_or_apart() {
+        let apart = parse(&args(&["m.jt", "--layer-filter", "FINAL PART"])).expect("apart");
+        let attached = parse(&args(&["m.jt", "--layer-filter=FINAL PART"])).expect("attached");
+        let short = parse(&args(&["m.jt", "-l", "FINAL PART"])).expect("short");
+        assert_eq!(apart.layer_filter.as_deref(), Some("FINAL PART"));
+        assert_eq!(attached.layer_filter, apart.layer_filter);
+        assert_eq!(short.layer_filter, apart.layer_filter);
+        assert!(!apart.all_layers);
+    }
+
+    #[test]
+    fn all_layers_is_a_flag_without_a_value() {
+        let out = parse(&args(&["-A", "m.jt"])).expect("parsed");
+        assert!(out.all_layers);
+        assert!(out.layer_filter.is_none());
+        assert_eq!(out.path.as_deref(), Some(std::path::Path::new("m.jt")));
+        assert_eq!(
+            parse(&args(&["m.jt", "--layer-filter"])).expect_err("bad"),
+            "--layer-filter needs a value"
+        );
+    }
+
+    #[test]
+    fn the_two_layer_options_contradict_each_other() {
+        let error =
+            parse(&args(&["m.jt", "--all-layers", "--layer-filter", "ALL"])).expect_err("bad");
+        assert!(error.contains("contradict each other"), "{error}");
     }
 }

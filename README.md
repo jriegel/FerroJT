@@ -257,6 +257,17 @@ node (`Name::`, `CAD_MASS::`, `LAYER::` and the rest). Those properties are read
 by the library and kept in `Node::extras`; neither the glTF nor the USD writer
 emits them, so the detail pane is their only exit.
 
+When the file declares layer filters, the tree gets a **Layer filter** list above
+the filter box: `All layers` and every filter named in the file. A file that
+declares an active filter opens on it; a file that leaves that unset opens on the
+first declared filter, which is what the classic JT viewer does — and why such a
+viewer shows only the `FINAL PART` of a Teamcenter export. Choosing an entry
+switches the affected parts off in the viewport; the tree still lists every node,
+and switching back shows the geometry again without re-reading the file. The same
+state can be asked for on the command line, so a view of a given layer set is
+reproducible: `--layer-filter "FINAL PART"` opens with that filter and
+`--all-layers` opens with nothing gated.
+
 Hiding a node or filtering the tree never removes it from the graph: a hidden
 subtree keeps its rows, its place in the tree and its selection, and `View All`
 frames only what is drawn.

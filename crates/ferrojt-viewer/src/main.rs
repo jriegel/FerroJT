@@ -31,7 +31,7 @@ use egui::{
     Sense, Stroke, vec2,
 };
 use ferrojt::Model;
-use ferrojt::jt::JtFile;
+use ferrojt::jt::{JtFile, LayerInfo};
 use kiss3d::camera::{Camera3d, OrbitCamera3d};
 use kiss3d::color::Color;
 use kiss3d::event::{Action as EventAction, Key, MouseButton, WindowEvent};
@@ -171,6 +171,14 @@ struct App {
     filter: String,
     /// Outliner row under rename.
     renaming: Option<tree::Rename>,
+    /// The layer filters declared by the open file, `None` when it declares
+    /// none. Captured from the file before it is consumed for the model.
+    layer_info: Option<LayerInfo>,
+    /// Layer filter combo entries: `All layers` first, then each declared
+    /// filter in the order the file keeps them.
+    layer_entries: Vec<String>,
+    /// Entry currently selected; 0 means every layer is shown.
+    layer_index: usize,
     /// Up direction of the loaded model, used by the trihedron's view presets.
     up: Vec3,
     /// One-line summary shown in the toolbar.
@@ -206,6 +214,9 @@ impl Default for App {
             viewer: ViewerScene::default(),
             filter: String::new(),
             renaming: None,
+            layer_info: None,
+            layer_entries: Vec::new(),
+            layer_index: 0,
             up: Vec3::Z,
             status: String::from("Drag and drop a .jt file, or press Open."),
             lod_status: String::new(),
@@ -298,13 +309,19 @@ impl App {
         // Every level of detail is loaded, not just the finest one: the viewer
         // picks a tier per part from the area it covers on screen, which needs
         // the coarse tiers to exist. `ferrojt::open` would keep only tier 0.
-        let model = match JtFile::open(path).map(|file| file.to_model_with_all_lods()) {
-            Ok(model) => model,
+        // And no layer filter is applied at load either — switching a filter
+        // only switches visibility, so a hidden part must still have geometry.
+        let file = match JtFile::open(path) {
+            Ok(file) => file,
             Err(err) => {
                 self.status = format!("{}: {err}", path.display());
                 return;
             }
         };
+        // The filters live in the parsed scene graph, which `to_model_…`
+        // consumes, so read them first.
+        let layer_info = file.lsg.as_ref().and_then(|graph| graph.layer_info());
+        let model = file.to_model_unfiltered_with_all_lods();
 
         // JT stores its model space with +Z up; the orbit camera assumes +Y
         // unless told otherwise.
@@ -337,6 +354,15 @@ impl App {
         self.filter.clear();
         self.renaming = None;
         self.show_lod = !self.viewer.lod_groups().is_empty();
+        // The classic viewer's filter combo: the filter named by
+        // `ACTIVELAYERFILTER::` if the file declares one, otherwise the first
+        // declared filter — JT2Go shows only the FINAL PART of a Teamcenter
+        // export for exactly that reason. A file without filters shows all.
+        self.layer_info = layer_info;
+        let (entries, index) = layer_choices(self.layer_info.as_ref());
+        self.layer_entries = entries;
+        self.layer_index = index;
+        self.apply_layer_filter();
         self.status = format!(
             "{} · {nodes} nodes · {meshes} meshes",
             path.file_name()
@@ -355,6 +381,73 @@ impl App {
         let loaded = self.viewer.total_triangle_count();
         self.lod_status = lod_summary(&self.viewer, loaded);
     }
+
+    /// Push the selected layer filter entry into the scene.
+    fn apply_layer_filter(&mut self) {
+        let layers = match self.layer_index {
+            0 => None,
+            index => self.layer_info.as_ref().and_then(|info| {
+                self.layer_entries
+                    .get(index)
+                    .and_then(|name| info.filters.get(name))
+                    .cloned()
+            }),
+        };
+        self.viewer.set_layer_filter(layers.as_deref());
+        self.refresh_lod_status();
+    }
+
+    /// Select the filter named on the command line. An unknown name leaves the
+    /// default of the file alone and says so in the status line.
+    fn select_layer_filter(&mut self, name: &str) {
+        let Some(index) = layer_entry_index(&self.layer_entries, name) else {
+            let known = if self.layer_entries.is_empty() {
+                "the file declares no layer filter".to_string()
+            } else {
+                format!("known filters: {}", self.layer_entries[1..].join(", "))
+            };
+            self.status = format!("{} · no layer filter {name} — {known}", self.status);
+            return;
+        };
+        self.layer_index = index;
+        self.apply_layer_filter();
+    }
+}
+
+/// The position of `name` in the combo entries, ignoring case; `None` when the
+/// file has no such filter. Entry 0 ([`ALL_LAYERS`]) is a legal answer.
+fn layer_entry_index(entries: &[String], name: &str) -> Option<usize> {
+    entries.iter().position(|entry| entry == name).or_else(|| {
+        entries
+            .iter()
+            .position(|entry| entry.eq_ignore_ascii_case(name))
+    })
+}
+
+/// Entry 0 of the layer filter combo: nothing is gated.
+const ALL_LAYERS: &str = "All layers";
+
+/// The combo entries and the entry to select at load.
+///
+/// Entries are `All layers` followed by every filter the file declares, in
+/// the order the file keeps them (sorted, like the reference tooling). The
+/// default is the filter named by `ACTIVELAYERFILTER::` when that name is
+/// declared, and otherwise the first declared filter: the classic JT viewer
+/// combo box does `findText(active)` and stays at index 0 when the file names
+/// no active filter, which is why JT2Go opens a Teamcenter export showing only
+/// its FINAL PART. A file that declares no filters gets no combo at all
+/// (empty entries) and everything stays visible.
+fn layer_choices(info: Option<&LayerInfo>) -> (Vec<String>, usize) {
+    let Some(info) = info.filter(|info| !info.filters.is_empty()) else {
+        return (Vec::new(), 0);
+    };
+    let mut entries = vec![ALL_LAYERS.to_string()];
+    entries.extend(info.filters.keys().cloned());
+    let active = info
+        .filters
+        .keys()
+        .position(|name| !info.active.is_empty() && *name == info.active);
+    (entries, active.map_or(1, |found| found + 1))
 }
 
 /// What is on screen and what the file declares, e.g.
@@ -574,6 +667,14 @@ async fn main() {
             pose.apply(camera.inner_mut());
             app.camera_text = pose.text();
         }
+        // The layer filter is applied after the load, which had already selected
+        // the default the file asks for. Switching it only changes visibility —
+        // the geometry of every layer is loaded either way.
+        if let Some(name) = options.layer_filter.as_deref() {
+            app.select_layer_filter(name);
+        } else if options.all_layers {
+            app.select_layer_filter(ALL_LAYERS);
+        }
     } else if let Some(pose) = options.camera {
         eprintln!(
             "ferrojt-viewer: --camera {} ignored, no file was given\n\n{}",
@@ -754,13 +855,21 @@ async fn main() {
                 });
 
             let outliner = outliner_rect(screen, app.tree_width);
-            tree::show(
+            let action = tree::show(
                 ctx,
                 &mut app.viewer,
                 tree_rect(outliner, app.details_height),
                 &mut app.filter,
                 &mut app.renaming,
+                tree::Layers {
+                    entries: &app.layer_entries,
+                    index: app.layer_index,
+                },
             );
+            if let Some(index) = action.layer_index {
+                app.layer_index = index;
+                app.apply_layer_filter();
+            }
             details::show(
                 ctx,
                 app.model.as_ref(),
@@ -998,6 +1107,75 @@ mod tests {
 
     fn screen() -> Rect {
         Rect::from_min_max(Pos2::ZERO, Pos2::new(1000.0, 700.0))
+    }
+
+    /// The combo lists `All layers` plus every declared filter in the sorted
+    /// order the file keeps, and opens on the active filter when the file names
+    /// one — otherwise on the first declared filter, which is what the JT
+    /// viewer combo does and why JT2Go shows only FINAL PART of a Teamcenter
+    /// export. A file with no filters gets no combo.
+    #[test]
+    fn the_combo_defaults_to_the_active_filter_or_the_first_one() {
+        use ferrojt::jt::LayerInfo;
+        use std::collections::BTreeMap;
+
+        let filters: BTreeMap<String, Vec<u32>> = [
+            ("DAI", vec![1u32]),
+            ("FINAL PART", vec![1, 2]),
+            ("OUT", vec![3]),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let info = LayerInfo {
+            active: String::new(),
+            filters: filters.clone(),
+        };
+        let (entries, index) = layer_choices(Some(&info));
+        assert_eq!(entries, ["All layers", "DAI", "FINAL PART", "OUT"]);
+        assert_eq!(index, 1, "no active filter: the first declared one");
+
+        let info = LayerInfo {
+            active: "FINAL PART".to_string(),
+            filters: filters.clone(),
+        };
+        assert_eq!(layer_choices(Some(&info)).1, 2, "the named filter");
+
+        let info = LayerInfo {
+            active: "GONE".to_string(),
+            filters: filters.clone(),
+        };
+        assert_eq!(layer_choices(Some(&info)).1, 1, "unknown name: the first");
+
+        let info = LayerInfo {
+            active: String::new(),
+            filters: BTreeMap::new(),
+        };
+        assert!(
+            layer_choices(Some(&info)).0.is_empty(),
+            "no filters, no combo"
+        );
+        assert!(layer_choices(None).0.is_empty());
+    }
+
+    /// The `--layer-filter` name of the command line addresses a combo entry, so
+    /// the match must accept the entry the combo shows — including `All layers`,
+    /// which is entry 0 and means "nothing is gated".
+    #[test]
+    fn a_layer_filter_name_is_found_among_the_entries() {
+        let entries: Vec<String> = ["All layers", "DAI", "FINAL PART"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        assert_eq!(layer_entry_index(&entries, "All layers"), Some(0));
+        assert_eq!(layer_entry_index(&entries, "FINAL PART"), Some(2));
+        assert_eq!(layer_entry_index(&entries, "final part"), Some(2));
+        assert_eq!(layer_entry_index(&entries, "NOPE"), None);
+        assert_eq!(
+            layer_entry_index(&[], "ALL"),
+            None,
+            "a file with no filters"
+        );
     }
 
     /// The camera line of the toolbar describes the camera of the frame that was

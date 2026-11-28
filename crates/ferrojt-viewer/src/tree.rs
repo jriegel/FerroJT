@@ -33,6 +33,19 @@ pub struct Rename {
 pub struct Action {
     /// A row was renamed.
     pub renamed: Option<(usize, String)>,
+    /// A different layer filter was picked from the combo box; the value is
+    /// the index into [`Layers::entries`].
+    pub layer_index: Option<usize>,
+}
+
+/// The layer filter combo box above the tree.
+pub struct Layers<'a> {
+    /// Combo entries: `All layers` first, then every filter the file declares,
+    /// in the order the file keeps them. Empty when the file declares no
+    /// filters — then no combo box is drawn at all.
+    pub entries: &'a [String],
+    /// Entry the app currently has selected; 0 means `All layers`.
+    pub index: usize,
 }
 
 /// Draw the outliner at `viewport`: its left edge, width and height all come
@@ -43,6 +56,7 @@ pub fn show(
     viewport: Rect,
     filter: &mut String,
     renaming: &mut Option<Rename>,
+    layers: Layers<'_>,
 ) -> Action {
     let mut action = Action::default();
 
@@ -66,9 +80,36 @@ pub fn show(
         .show(ctx, |ui| {
             ui.label(
                 "Drag and drop a JT file to open it · click a row to select it · \
-                 click the eye icon to toggle visibility · middle-drag the view to pan.",
+                 click the eye toggle to hide a row · middle-drag the view to pan.",
             );
             ui.separator();
+
+            // The layer filter the file declares. The tree always shows every
+            // node; the filter only switches visibility, in the viewport and
+            // in the row greying.
+            if !layers.entries.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add(Label::new(RichText::new("Layer filter").weak()).truncate());
+                    let current = layers
+                        .entries
+                        .get(layers.index)
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut picked = layers.index;
+                    egui::ComboBox::from_id_salt("layer_filter")
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            for (i, name) in layers.entries.iter().enumerate() {
+                                if ui.selectable_value(&mut picked, i, name).clicked()
+                                    && i != layers.index
+                                {
+                                    action.layer_index = Some(i);
+                                }
+                            }
+                        });
+                });
+                ui.separator();
+            }
 
             let filtered = !filter.trim().is_empty();
             // The filter box takes the whole width: the column can be dragged
