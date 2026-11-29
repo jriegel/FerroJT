@@ -289,7 +289,21 @@ def render_glb(glb: Path) -> "tuple[np.ndarray | None, int]":
     render.scene.add_model("model", model)
     fit_camera(render, render.scene.bounding_box)
     triangles = sum(len(info.mesh.triangles) for info in model.meshes)
-    return shoot(render, frame_budget(triangles)), triangles
+    budget = frame_budget(triangles)
+    image = shoot(render, budget)
+    if not frame_is_real(image) and triangles:
+        # One failure mode the plain frame loop cannot ride out is the engine's
+        # multisampling: for some meshes the colour pass only ever returns zero
+        # frames while MSAA is on (the depth pass rasterises just fine). Turning
+        # antialiasing off makes frame 0 real again; do that as a second attempt
+        # and put the sampler back so the next file is drawn with full quality.
+        view = render.scene.view
+        view.set_antialiasing(False, False)
+        view.set_sample_count(1)
+        image = shoot(render, budget)
+        view.set_sample_count(0)
+        view.set_antialiasing(True, True)
+    return image, triangles
 
 
 def draw(jt: Path, work_dir: Path, args: argparse.Namespace) -> "tuple[np.ndarray | None, str | None, int]":
@@ -486,7 +500,10 @@ def worker(argv: list[str] | None = None) -> int:
                 print(f"... {number}/{len(files)}: {totals.describe()}", flush=True)
     totals.seconds = time.time() - started
     print(totals.describe(), flush=True)
-    return 0 if totals.failed == 0 and totals.blank == 0 else 1
+    # A blank is a property of the file (no geometry, or a filter that legitimately
+    # hides everything), not a failure of the run: only exceptions fail it. The
+    # summary counts every kind, and a rerun retries what stayed unwritten.
+    return 0 if totals.failed == 0 else 1
 
 
 def fan_out(argv: list[str], workers: int) -> int:

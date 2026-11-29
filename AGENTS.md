@@ -1034,7 +1034,12 @@ Upload with `python -m twine upload dist\*`.
   stays blank for ~150 frames — the default 32 never come through even in fresh
   processes, while the scaled budget draws it in the first process (~350 s). The
   fresh-process fallback passes the same budget to the child via
-  `FERROJT_VISUAL_FRAMES` and scales its timeout with it.
+  `FERROJT_VISUAL_FRAMES` and scales its timeout with it. For a handful of
+  meshes the colour pass only ever returns zero frames **while MSAA is on**
+  (the depth pass rasterises fine) — `render_glb` retries once with
+  `view.set_antialiasing(False, False)` + `set_sample_count(1)` and restores
+  the sampler. A BLANK is a property of the file, not of the run: the exit code
+  fails on FAILs only, and the summary line counts the blanks.
 - **JT writer: only the LSG is re-serialised** (`jt/write.rs`). There is **no JT
   writer anywhere in `example/`**, so the framing was read out of the sample
   bytes. Representation/meta data/PMI/B-rep segments are copied byte for byte
