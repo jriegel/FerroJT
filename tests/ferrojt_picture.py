@@ -90,10 +90,15 @@ MAX_FRAMES = int(os.environ.get("FERROJT_VISUAL_FRAMES", "32"))
 #: 255 somewhere, while a blank frame is zero everywhere.
 FRAME_MIN = 200.0
 #: How bright the border of a frame has to be. The background fills the frame, so
-#: a frame whose border is mostly dark was only half drawn — the failure mode a
+#: a frame with a dark border strip was only half drawn — the failure mode a
 #: plain brightness test cannot see, because a half drawn frame still has a bright
 #: background somewhere.
 FRAME_BORDER = 120.0
+#: How much of the border may fall below :data:`FRAME_BORDER`. A median test let
+#: a frame that was black over 47 % of its pixels through (the dark half stopped
+#: just short of half the border), so the border is judged by fraction instead:
+#: a properly framed part never touches the edge and leaves the border white.
+FRAME_BORDER_DARK = 0.01
 #: Fresh processes :func:`render_jt_fresh` asks when the frames stayed blank.
 FRESH_ATTEMPTS = int(os.environ.get("FERROJT_VISUAL_PROCESSES", "3"))
 #: Seconds one fresh render process may take before it is given up on.
@@ -232,14 +237,17 @@ def frame_is_real(image: "np.ndarray") -> bool:
     frame can come back zero, and a frame can be drawn only partly — a big mesh
     can leave half of it dark while the lit background elsewhere still measures
     over :data:`FRAME_MIN`. The background of a real frame fills the border, so
-    the border is what is checked.
+    the border is what is checked, and it is checked as a *fraction*: the median
+    of a border that is dark on 49 % of its pixels still reads bright, and such
+    a half drawn frame was written as a picture.
     """
     array = np.asarray(image)
     if array.size == 0 or int(array[..., :3].max()) < FRAME_MIN:
         return False
     rgb = array[..., :3]
     border = np.concatenate([rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]])
-    return float(np.median(border.min(axis=1))) >= FRAME_BORDER
+    dark = (border.min(axis=1) < FRAME_BORDER).mean()
+    return float(dark) <= FRAME_BORDER_DARK
 
 
 def shoot(render: "o3d.visualization.rendering.OffscreenRenderer", budget: int = MAX_FRAMES) -> "np.ndarray":
@@ -313,7 +321,7 @@ def draw(jt: Path, work_dir: Path, args: argparse.Namespace) -> "tuple[np.ndarra
     return image, name, triangles
 
 
-def render_jt_fresh(jt: Path, name: str | None, all_layers: bool, budget: int = MAX_FRAMES) -> "np.ndarray":
+def render_jt_fresh(jt: Path, name: str | None, all_layers: bool, budget: int = MAX_FRAMES) -> "np.ndarray | None":
     """The picture of ``jt`` from a process that has rendered nothing yet.
 
     The colour pass of a big merged mesh returns blank frames often enough that
@@ -321,10 +329,12 @@ def render_jt_fresh(jt: Path, name: str | None, all_layers: bool, budget: int = 
     renderers, so the ask goes to a fresh process. ``budget`` is the frame
     budget the fresh process gets per :func:`frame_budget`, and the timeout
     scales with it — a mesh that needs 160 frames at roughly two and a half
-    seconds each must not be cut off at the default timeout.
+    seconds each must not be cut off at the default timeout. Returns ``None``
+    when no fresh process produced a frame that passed :func:`frame_is_real`.
     """
     timeout = max(FRESH_TIMEOUT, budget * 6)
     last: "np.ndarray | None" = None
+    notes: list[str] = []
     for _ in range(FRESH_ATTEMPTS):
         step = [
             sys.executable,
@@ -353,10 +363,13 @@ def render_jt_fresh(jt: Path, name: str | None, all_layers: bool, budget: int = 
                 last = np.ascontiguousarray(np.asarray(o3d.io.read_image(str(picture)))[..., :3])
                 if frame_is_real(last):
                     return last
-            elif done.stderr.strip():
-                print(f"  fresh render of {jt.name}: {done.stderr.strip()[:200]}", file=sys.stderr)
-    if last is None:
-        raise RuntimeError("no fresh process produced a picture")
+            elif done.returncode not in (0, 1):
+                # The child refused the picture on purpose (rc 1) most of the
+                # time, and its stderr is only the Vulkan banner then; anything
+                # else is a crash worth reporting.
+                notes.append(done.stderr.strip()[:200])
+    if last is None and notes:
+        raise RuntimeError(f"no fresh process produced a picture: {notes[-1]}")
     return last
 
 
@@ -409,7 +422,7 @@ def render_one(
         # and if that stays blank too leave the file without a picture so that a
         # resume of the run tries it again.
         image = render_jt_fresh(jt, name, bool(args.all_layers), frame_budget(triangles))
-    if not frame_is_real(image):
+    if image is None or not frame_is_real(image):
         totals.blank += 1
         print(f"BLANK {jt} ({time.time() - started:.1f} s)", file=sys.stderr)
         return
