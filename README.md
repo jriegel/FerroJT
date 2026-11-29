@@ -86,6 +86,7 @@ FerroJT is a Rust workspace with four parts:
 | CLI | done |
 | Python bindings | done (packaged with `maturin`) |
 | Visual regression (rendered export vs. reference picture) | done (`tests/test_visual.py`, Open3D) |
+| Batch pictures for a whole folder of JT files | done (`tests/ferrojt_picture.py`, Open3D — one full HD PNG per file, resumable) |
 | Interactive viewer (drag and drop, fly camera) | done (`tests/test_viewer.py`, Open3D) |
 | Interactive 3D viewer (outliner, picking, gizmo) | done (`crates/ferrojt-viewer`, egui + kiss3d) |
 
@@ -543,6 +544,32 @@ many frames and, when the picture is still empty, renders it again in processes
 that never drew a big mesh. All of that is a quirk of the renderer: the depth
 pass holds the geometry the whole time, and the merged mesh draws the same
 pixels.
+
+### Batch pictures for a corpus
+
+`tests/ferrojt_picture.py` is the batch cousin of the regression test: it walks a
+directory of JT files and writes one full HD picture per file, so a whole CAD
+corpus can be looked at as a wall of images. The picture is named after the file
+with `_FerroJT` appended — `fmsr_1234----.jt` becomes
+`fmsr_1234----_FerroJT.png` — so it never overwrites a picture another tool put
+next to the file.
+
+```sh
+python tests/ferrojt_picture.py C:\Data\CORPUS              # one picture per JT file
+python tests/ferrojt_picture.py C:\Data\CORPUS --workers 4  # four renderer processes
+python tests/ferrojt_picture.py part.jt --out C:\tmp\pics --force
+```
+
+A file is opened with the layer filter its own viewer would select (see the layer
+filter rules above), unless `--layer-filter NAME` or `--all-layers` says
+otherwise. A file that already has a picture is skipped, which makes a big run
+resumable: start it again after an interruption and only the missing pictures are
+written. A frame the engine left blank or half-drawn is *not* written, so the next
+run retries that file; a file whose filtered model has no geometry at all is
+reported as blank right away. The camera is a fixed isometric direction with a
+fit-all projection, so pictures of different files sit next to each other
+readably, and the file is exported with its own materials — the colour of the
+part is part of the picture.
 
 ### Interactive viewer
 

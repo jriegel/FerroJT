@@ -16,7 +16,7 @@ file back out as JT. Read this before changing code; the design detail lives in
 | `python/ferrojt/` | Pure-Python package re-exporting `_ferrojt` (`__init__.py`, `_ferrojt.pyi`, `py.typed`). |
 | `data/ExampleFiles/` | Sample JT files: JT 8.0, 8.1, 9.5, 10.3. |
 | `data/Reference/` | Reference JSON dumps from the JT tooling **and** reference PNG pictures — **the oracle**. |
-| `tests/` | Python suite (`test_build.py`, `test_ferrojt.py`, `test_jt2go.py`, `test_visual.py`) plus the tools `jt2go_picture.py` (drives an installed Siemens JT2Go and counts the pixels it draws — the **strict** writer oracle, see below) and `test_viewer.py` (interactive Open3D viewer probe). Output dirs `_visual_out/`, `_jt2go_out/`, `_jt2go_full/` are gitignored. |
+| `tests/` | Python suite (`test_build.py`, `test_ferrojt.py`, `test_jt2go.py`, `test_visual.py`) plus the tools `jt2go_picture.py` (drives an installed Siemens JT2Go and counts the pixels it draws — the **strict** writer oracle, see below), `test_viewer.py` (interactive Open3D viewer probe) and `ferrojt_picture.py` (batch tool: one full HD `_FerroJT.png` per JT file in a directory, resumable, not a test). Output dirs `_visual_out/`, `_jt2go_out/`, `_jt2go_full/` are gitignored. |
 | `example/` | GPL-2.0 C++ sources (TKJT, ToolsLib, JtDump, PyOpenJt). Behavioural reference only, never linked or copied; gitignored. |
 | `docs/` | `README.md` index, `architecture.md`, `jt-reader.md`, `gltf-reader.md`, `jt-writer.md`, `jt-builder.md`, `jt-from-model.md`, `dump.md`, `usd-writer.md` and `viewer.png` — the viewer picture shown at the top of the top-level `README.md` (Git LFS). |
 
@@ -88,6 +88,15 @@ without it):
 ```powershell
 .\.venv\Scripts\python.exe tests\test_visual.py --write   # recreate data/Reference/*.png
 .\.venv\Scripts\python.exe tests\test_visual.py           # compare, diff -> tests/_visual_out/
+```
+
+Batch pictures for a whole folder (a tool, not a test): one full HD
+`<stem>_FerroJT.png` next to every JT, the file's own layer filter by default,
+existing pictures skipped so a big run is resumable, `--workers N` to fan out:
+
+```powershell
+.\.venv\Scripts\python.exe tests\ferrojt_picture.py C:\Data\CORPUS --workers 4
+.\.venv\Scripts\python.exe tests\ferrojt_picture.py part.jt --out target\pics --force
 ```
 
 Interactive viewer (also needs `open3d`; it is a tool, not a test — nothing in it
@@ -1008,6 +1017,24 @@ Upload with `python -m twine upload dist\*`.
   the Vulkan engine. The merged server mesh of the flatten test (~1.19 M
   triangles) can burn ~28 of those frames; the single-sample runs are stable.
   `pytest tests\test_ferrojt.py` alone remains the fast stable check.
+- **The batch picture tool (`tests/ferrojt_picture.py`) has its own three rules.**
+  It duplicates the layer-filter default in Python (the **active** filter when it
+  names a declared one, else **no filter** — never the first declared filter,
+  which is the combo box artifact and hides whole Teamcenter exports), so
+  `model_for` must keep the rule of `LayerInfo::default_filter`. A model that
+  exports no mesh at all is a `None` from `render_glb` and counts as BLANK
+  **without** the fresh-process retries (nothing can draw an empty scene), and a
+  frame counts as real only if its **border** is lit (`FRAME_BORDER` 120) — a
+  half-drawn frame still measures over `FRAME_MIN` somewhere, which is the
+  failure mode the plain brightness test cannot see. `--limit` cuts the sorted
+  list **before** the `--workers` shards, or every worker takes N files and the
+  run writes `N × workers` pictures. The frame budget **scales with the mesh**:
+  `frame_budget(triangles)` gives `MAX_FRAMES` per million triangles (cap 512),
+  because the merged mesh of the 225 MB corpus file (one mesh, 4.2M triangles)
+  stays blank for ~150 frames — the default 32 never come through even in fresh
+  processes, while the scaled budget draws it in the first process (~350 s). The
+  fresh-process fallback passes the same budget to the child via
+  `FERROJT_VISUAL_FRAMES` and scales its timeout with it.
 - **JT writer: only the LSG is re-serialised** (`jt/write.rs`). There is **no JT
   writer anywhere in `example/`**, so the framing was read out of the sample
   bytes. Representation/meta data/PMI/B-rep segments are copied byte for byte
