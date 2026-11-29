@@ -16,7 +16,7 @@ file back out as JT. Read this before changing code; the design detail lives in
 | `python/ferrojt/` | Pure-Python package re-exporting `_ferrojt` (`__init__.py`, `_ferrojt.pyi`, `py.typed`). |
 | `data/ExampleFiles/` | Sample JT files: JT 8.0, 8.1, 9.5, 10.3. |
 | `data/Reference/` | Reference JSON dumps from the JT tooling **and** reference PNG pictures — **the oracle**. |
-| `tests/` | Python suite (`test_build.py`, `test_ferrojt.py`, `test_jt2go.py`, `test_visual.py`) plus the tools `jt2go_picture.py` (drives an installed Siemens JT2Go and counts the pixels it draws — the **strict** writer oracle, see below), `test_viewer.py` (interactive Open3D viewer probe) and `ferrojt_picture.py` (batch tool: one full HD `_FerroJT.png` per JT file in a directory, resumable, not a test). Output dirs `_visual_out/`, `_jt2go_out/`, `_jt2go_full/` are gitignored. |
+| `tests/` | Python suite (`test_build.py`, `test_ferrojt.py`, `test_jt2go.py`, `test_visual.py`) plus the tools `jt2go_picture.py` (drives an installed Siemens JT2Go and counts the pixels it draws — the **strict** writer oracle, see below), `test_viewer.py` (interactive Open3D viewer probe), `ferrojt_picture.py` (batch tool: one full HD `_FerroJT.png` per JT file in a directory, resumable, not a test), `jt2go_batch.py` (same corpus from JT2Go: one `_Jt2Go.png` per JT, single-process, resumable, not a test) and `compare_html.py` (static side-by-side HTML page of both picture sets, not a test). Output dirs `_visual_out/`, `_jt2go_out/`, `_jt2go_full/` are gitignored. |
 | `example/` | GPL-2.0 C++ sources (TKJT, ToolsLib, JtDump, PyOpenJt). Behavioural reference only, never linked or copied; gitignored. |
 | `docs/` | `README.md` index, `architecture.md`, `jt-reader.md`, `gltf-reader.md`, `jt-writer.md`, `jt-builder.md`, `jt-from-model.md`, `dump.md`, `usd-writer.md` and `viewer.png` — the viewer picture shown at the top of the top-level `README.md` (Git LFS). |
 
@@ -97,6 +97,15 @@ existing pictures skipped so a big run is resumable, `--workers N` to fan out:
 ```powershell
 .\.venv\Scripts\python.exe tests\ferrojt_picture.py C:\Data\CORPUS --workers 4
 .\.venv\Scripts\python.exe tests\ferrojt_picture.py part.jt --out target\pics --force
+```
+
+The same corpus from the other side — every JT pictured by an installed
+Siemens JT2Go (`<stem>_Jt2Go.png`, single-process, resumable, ~10 s per file),
+and one static page showing both picture sets side by side per file:
+
+```powershell
+.\.venv\Scripts\python.exe tests\jt2go_batch.py C:\Data\CORPUS
+.\.venv\Scripts\python.exe tests\compare_html.py C:\Data\CORPUS   # writes <dir>\compare.html
 ```
 
 Interactive viewer (also needs `open3d`; it is a tool, not a test — nothing in it
@@ -1024,9 +1033,15 @@ Upload with `python -m twine upload dist\*`.
   `model_for` must keep the rule of `LayerInfo::default_filter`. A model that
   exports no mesh at all is a `None` from `render_glb` and counts as BLANK
   **without** the fresh-process retries (nothing can draw an empty scene), and a
-  frame counts as real only if its **border** is lit (`FRAME_BORDER` 120) — a
-  half-drawn frame still measures over `FRAME_MIN` somewhere, which is the
-  failure mode the plain brightness test cannot see. `--limit` cuts the sorted
+  frame counts as real only if its **whole border** is lit: the fraction of
+  border pixels darker than `FRAME_BORDER` (120) must stay under
+  `FRAME_BORDER_DARK` (1 %) — the old **median** rule tolerated a frame that is
+  half black, and ~46 % of the first corpus sweep were such half-drawn frames
+  (opaque black region + geometry elsewhere, e.g. 47 % of pixels black with the
+  border median still bright). A half-drawn frame still measures over
+  `FRAME_MIN` somewhere, which is the failure mode the plain brightness test
+  cannot see. Geometry never touches the border (`fit_camera` margin), so a real
+  frame always has an all-white border. `--limit` cuts the sorted
   list **before** the `--workers` shards, or every worker takes N files and the
   run writes `N × workers` pictures. The frame budget **scales with the mesh**:
   `frame_budget(triangles)` gives `MAX_FRAMES` per million triangles (cap 512),
@@ -1039,7 +1054,27 @@ Upload with `python -m twine upload dist\*`.
   (the depth pass rasterises fine) — `render_glb` retries once with
   `view.set_antialiasing(False, False)` + `set_sample_count(1)` and restores
   the sampler. A BLANK is a property of the file, not of the run: the exit code
-  fails on FAILs only, and the summary line counts the blanks.
+  fails on FAILs only, and the summary line counts the blanks. **Fresh-child
+  semantics:** the `--once` child exits 1 without writing a picture when even
+  its scaled budget never produced a frame that passes `frame_is_real` — that
+  is a deliberate BLANK, not a crash — so `render_jt_fresh` treats return codes
+  0 and 1 alike (no note), returns `None` for "no picture", and only records a
+  note (and raises after the attempts) for a child that died some other way.
+  Child stderr always carries the FEngine/Vulkan banner, so never treat
+  non-empty stderr as an error.
+- **The JT2Go/HTML corpus tools (`tests/jt2go_batch.py`, `tests/compare_html.py`)
+  mirror the FerroJT tool.** `jt2go_batch.py` imports `jt2go_picture` and writes
+  `<stem>_Jt2Go.png` per file — resumable (existing pictures skipped),
+  BLANK when ink `< DEFAULT_MIN_INK` (JT2Go itself draws nothing for hidden
+  layer filters), FAIL when the viewer refuses the file. It is **single-process
+  by design**: `jt2go_picture` finds windows by pid/class and two sweeps would
+  grab each other's frames; and the run stops after `CONSECUTIVE_REFUSALS` (3)
+  "never loaded" files in a row, which is the stale-instance failure mode, not
+  a corpus problem. ~10 s per file → a 9,302-file corpus is a ~24 h run; launch
+  it detached and re-run after an interruption. `compare_html.py` regenerates
+  one static page (`<dir>/compare.html`) from whatever pictures exist — run it
+  again any time more pictures land; images are referenced **relative to the
+  page**, so the page must stay in the corpus directory.
 - **JT writer: only the LSG is re-serialised** (`jt/write.rs`). There is **no JT
   writer anywhere in `example/`**, so the framing was read out of the sample
   bytes. Representation/meta data/PMI/B-rep segments are copied byte for byte

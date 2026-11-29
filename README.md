@@ -87,6 +87,7 @@ FerroJT is a Rust workspace with four parts:
 | Python bindings | done (packaged with `maturin`) |
 | Visual regression (rendered export vs. reference picture) | done (`tests/test_visual.py`, Open3D) |
 | Batch pictures for a whole folder of JT files | done (`tests/ferrojt_picture.py`, Open3D — one full HD PNG per file, resumable) |
+| Same corpus pictured by Siemens JT2Go, and a side-by-side HTML page | done (`tests/jt2go_batch.py`, `tests/compare_html.py`) |
 | Interactive viewer (drag and drop, fly camera) | done (`tests/test_viewer.py`, Open3D) |
 | Interactive 3D viewer (outliner, picking, gizmo) | done (`crates/ferrojt-viewer`, egui + kiss3d) |
 
@@ -117,7 +118,8 @@ crates/
 python/ferrojt/            pure python package that re-exports _ferrojt
 tests/                     pytest suite for the python package (incl. the visual
                            regression test and its diff pictures) plus the
-                           interactive viewer
+                           interactive viewer and the corpus picture tools
+                           (ferrojt_picture.py, jt2go_batch.py, compare_html.py)
 data/
   ExampleFiles/            sample JT files
   Reference/               reference JSON dumps and reference pictures (the oracle)
@@ -570,6 +572,45 @@ reported as blank right away. The camera is a fixed isometric direction with a
 fit-all projection, so pictures of different files sit next to each other
 readably, and the file is exported with its own materials — the colour of the
 part is part of the picture.
+
+A frame is only accepted when its whole border is background: a frame Open3D
+left only half-drawn (an opaque black region and geometry elsewhere) is rejected
+and retried, up to fresh renderer processes, so the pictures never show the
+black areas the engine can produce. Files that honestly have no picture stay
+without one and are retried by the next run.
+
+### The same corpus from JT2Go
+
+`tests/jt2go_batch.py` is the other half of the comparison: it walks the same
+directory and pictures every JT with an installed Siemens JT2Go (the machinery
+of `tests/jt2go_picture.py`), naming the picture `<stem>_Jt2Go.png` — the
+partner of `<stem>_FerroJT.png`. Like the FerroJT tool it is resumable, reports
+`WROTE` / `BLANK` / `FAIL` per file, and exits non-zero when a file failed. It
+runs single-process (JT2Go is a foreground GUI and a second instance steals the
+first one's documents) and stops early if several files in a row "never loaded"
+— that is a stale JT2Go window, not a bad corpus. A close or hidden layer
+filter shows up as BLANK here too: JT2Go itself draws nothing for those files.
+
+```sh
+python tests/jt2go_batch.py C:\Data\CORPUS              # one JT2Go picture per JT file
+python tests/jt2go_batch.py C:\Data\CORPUS --limit 25   # a sample run
+```
+
+### The side-by-side page
+
+`tests/compare_html.py` turns the two picture sets into one static page: every
+JT of the directory becomes a heading with the FerroJT picture and the JT2Go
+picture side by side, and a file that has no picture on one side shows a
+placeholder there. The page is self-contained HTML with relative links, lazy
+loading and dark styling — one scroll through the whole corpus.
+
+```sh
+python tests/compare_html.py C:\Data\CORPUS             # writes C:\Data\CORPUS\compare.html
+python tests/compare_html.py C:\Data\CORPUS --out report.html
+```
+
+Re-run it whenever more pictures have been written; it reads the directory
+again each time.
 
 ### Interactive viewer
 
