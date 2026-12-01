@@ -471,6 +471,16 @@ source:
   block at every revision and every path **387 467**, the plate **226 982**
   (226 971 for the 8.0 → 8.1 rewrite), a hand-built cube and a `TestBlock.glb`
   conversion **352 001**, the server sample written at 9.5 **143 741**.
+* **a second engine**: `tests/nova_snapshot.py` and `tests/nova_batch.py` drive
+  the Uber engine of an installed `C:\Tools\JTSnapshotEngine` over its HTTP
+  server runner and measure the frames with the very same ink metric (black
+  background instead of white, which changes nothing about the measurement). It
+  is a *third* picture of every file rather than a gate: it never reports the
+  352 px signature of a rejected shape, because the engine neither clears its
+  scene nor checks whether opening the file worked — a warm session hands back
+  the previous frame, so the sweep runs one engine per file and compares source
+  and picture digests to catch that. Baselines there: block **260 780**, plate
+  **219 180**, server sample **200 400** ink.
 
 ## Open work
 

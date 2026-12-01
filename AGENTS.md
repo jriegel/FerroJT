@@ -16,7 +16,7 @@ file back out as JT. Read this before changing code; the design detail lives in
 | `python/ferrojt/` | Pure-Python package re-exporting `_ferrojt` (`__init__.py`, `_ferrojt.pyi`, `py.typed`). |
 | `data/ExampleFiles/` | Sample JT files: JT 8.0, 8.1, 9.5, 10.3. |
 | `data/Reference/` | Reference JSON dumps from the JT tooling **and** reference PNG pictures — **the oracle**. |
-| `tests/` | Python suite (`test_build.py`, `test_ferrojt.py`, `test_jt2go.py`, `test_visual.py`) plus the tools `jt2go_picture.py` (drives an installed Siemens JT2Go and counts the pixels it draws — the **strict** writer oracle, see below), `test_viewer.py` (interactive Open3D viewer probe), `ferrojt_picture.py` (batch tool: one full HD `_FerroJT.png` per JT file in a directory, resumable, not a test), `jt2go_batch.py` (same corpus from JT2Go: one `_Jt2Go.png` per JT, single-process, resumable, not a test) and `compare_html.py` (static side-by-side HTML page of both picture sets, not a test). Output dirs `_visual_out/`, `_jt2go_out/`, `_jt2go_full/` are gitignored. |
+| `tests/` | Python suite (`test_build.py`, `test_ferrojt.py`, `test_jt2go.py`, `test_visual.py`) plus the tools `jt2go_picture.py` (drives an installed Siemens JT2Go and counts the pixels it draws — the **strict** writer oracle, see below), `nova_snapshot.py` (the third oracle: renders one picture through the Uber engine of an installed `C:\Tools\JTSnapshotEngine` over HTTP and measures it with the JT2Go ink metric — see below), `test_viewer.py` (interactive Open3D viewer probe), `ferrojt_picture.py` (batch tool: one full HD `_FerroJT.png` per JT file in a directory, resumable, not a test), `jt2go_batch.py` (same corpus from JT2Go: one `_Jt2Go.png` per JT, single-process, resumable, not a test), `nova_batch.py` (same corpus from the snapshot engine: one `_Nova.png` per JT, resumable, `--workers N` engines on N ports, not a test) and `compare_html.py` (static HTML page of all three picture sets per file, not a test). Output dirs `_visual_out/`, `_jt2go_out/`, `_jt2go_full/` are gitignored. |
 | `example/` | GPL-2.0 C++ sources (TKJT, ToolsLib, JtDump, PyOpenJt). Behavioural reference only, never linked or copied; gitignored. |
 | `docs/` | `README.md` index, `architecture.md`, `jt-reader.md`, `gltf-reader.md`, `jt-writer.md`, `jt-builder.md`, `jt-from-model.md`, `dump.md`, `usd-writer.md` and `viewer.png` — the viewer picture shown at the top of the top-level `README.md` (Git LFS). |
 
@@ -101,10 +101,15 @@ existing pictures skipped so a big run is resumable, `--workers N` to fan out:
 
 The same corpus from the other side — every JT pictured by an installed
 Siemens JT2Go (`<stem>_Jt2Go.png`, single-process, resumable, ~10 s per file),
-and one static page showing both picture sets side by side per file:
+the same corpus again through the Uber engine of an installed
+`C:\Tools\JTSnapshotEngine` (`<stem>_Nova.png`, resumable, one engine per file,
+~4.5 s per file ÷ `--workers`), and one static page showing all three picture
+sets side by side per file:
 
 ```powershell
 .\.venv\Scripts\python.exe tests\jt2go_batch.py C:\Data\CORPUS
+.\.venv\Scripts\python.exe tests\nova_batch.py C:\Data\CORPUS --workers 6
+.\.venv\Scripts\python.exe tests\nova_snapshot.py part.jt -o target\pic.png   # one picture
 .\.venv\Scripts\python.exe tests\compare_html.py C:\Data\CORPUS   # writes <dir>\compare.html
 ```
 
@@ -1075,6 +1080,37 @@ Upload with `python -m twine upload dist\*`.
   one static page (`<dir>/compare.html`) from whatever pictures exist — run it
   again any time more pictures land; images are referenced **relative to the
   page**, so the page must stay in the corpus directory.
+- **The third oracle is the Uber engine of `C:\Tools\JTSnapshotEngine`
+  (`tests/nova_snapshot.py`, `tests/nova_batch.py`), and its server runner only
+  renders the *first* file of a session correctly.** The engine is a jar
+  (`start.cmd` → `java -cp target\jt-snapshot-engine.jar;vendor\*
+  com.mbti.jtsnapshot.Main`) with a one-shot mode and a `serve --host H --port P`
+  HTTP mode: `GET /health`, `GET|POST /render?input&output&camera&resolution`
+  → `200 {output,bytes,elapsedMs}` or `400/500 {error}`, default camera `front`,
+  default resolution `1920x1080` (8,294,400 B PNG). It draws on a **black**
+  background, so the JT2Go ink metric (`jt2go_picture.measure`, `INK_EPS 24`,
+  `DEFAULT_MIN_INK 2000`) works unchanged: `example_block_jt9.5` **260,780** ink,
+  plate1-9.5 **219,180**, `SampleJT_Server.jt` **200,400**.
+  Two traps decide the design. (1) `SnapshotRenderer.render()` **never clears the
+  scene and never checks `openFile`**, so after the first render of a session it
+  hands back the *previous* picture byte for byte, or a half-loaded scene —
+  silently, with HTTP 200. Measured over ten corpus files: nine of nine later
+  renders wrong; waiting 30 s or 60 s before the render and rendering twice do
+  not help, the state is stable, not a race. So a correct sweep needs **one
+  engine per file** (`CycledEngine`, `--restart-every 1` = default, ~4.5 s/file)
+  — unlike the JT2Go sweep this one is safe to parallelise, `--workers N` binds
+  N engines on ports `port .. port+N-1` (6 workers ≈ 0.9 s/file, 8 ≈ 0.74 s/file,
+  the GPU saturates). (2) Because of the same missing clear, an unreadable file
+  comes back as the previous file's picture: `draw()` compares the **source MD5
+  and the PNG MD5** of the render before (`digest`), flags `stats["stale"]`, and
+  `draw_guarded` re-renders on a fresh engine, where such a file can only come
+  back BLANK. Launcher details: run `cmd.exe /c call start.cmd serve --host .. --port ..`
+  as an **argv list** (the quoted-string form gets mangled), always send
+  `resolve()`d absolute paths (the server resolves relative ones against **its own**
+  cwd), and tear down with `taskkill /PID <pid> /T /F` or the `java` process and
+  its `UberStreamingPipes.exe` child hold the port; `Engine.start()` refuses to
+  bind a port that already answers. A `--server URL` run uses an engine someone
+  else started and cannot restart it, so a stale frame there is a FAIL by design.
 - **JT writer: only the LSG is re-serialised** (`jt/write.rs`). There is **no JT
   writer anywhere in `example/`**, so the framing was read out of the sample
   bytes. Representation/meta data/PMI/B-rep segments are copied byte for byte
