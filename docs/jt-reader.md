@@ -229,7 +229,10 @@ scanning, and FerroJT mirrors the result:
   an `Error::Invalid` that lists the available filters.
 * `JtFile::default_layer_filter()` answers a different question — *which filter is
   the viewer showing?* It is `LayerInfo::default_filter()`: the active name when it
-  is declared, otherwise the alphabetically first declared filter. That is where
+  is declared, otherwise the **first declared** filter, the `LAYERFILTERnnn::` with
+  the lowest number (the order a CAD system wrote them, kept in
+  `LayerInfo::declaration` — not the sorted key order: exports put what the viewer
+  should show into slot 000, e.g. `DMU (DMU)` or `FINAL PART`). That is where
   the JT Layer combo box lands when its `findText` fails, so it is the part set
   Siemens JT2Go draws. `ferrojt convert` and `ferrojt write` open a file with that
   filter and print which one they applied; the library exports keep the stricter

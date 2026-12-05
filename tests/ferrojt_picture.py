@@ -18,7 +18,9 @@ By default a file is opened with the layer filter its own viewer would select �
 ``ACTIVELAYERFILTER::`` when it names a declared filter, otherwise the first
 declared one — which is what Siemens JT2Go shows for a Teamcenter export, and the
 same default ``ferrojt convert`` applies. ``--all-layers`` draws every part the
-file holds and ``--layer-filter NAME`` picks a named one.
+file holds, ``--layer-filter NAME`` picks a named one, and ``--no-file-filter``
+applies only the file's own ``ACTIVELAYERFILTER::`` (no filter at all when it
+names nothing it can honour).
 
 A file that already has a picture is skipped, which makes a big run resumable:
 start it again after an interruption and only the missing pictures are written. A
@@ -140,21 +142,24 @@ def model_for(jt: Path, args: argparse.Namespace) -> tuple["ferrojt.Model", str 
 
     ``--all-layers`` means no filter at all and ``--layer-filter`` is the
     caller's choice. Otherwise a JT file is opened with the filter its own viewer
-    would have selected: :data:`active <ferrojt.JtFile.active_layer_filter>` when
-    it names a declared filter, and **no filter at all** when it is empty or
-    names nothing declared — the rule of ``LayerInfo::default_filter`` in the
-    library, of ``ferrojt convert`` and of Siemens JT2Go. Falling back to the
-    first *declared* filter is the JT Layer combo box's artifact and hides the
-    geometry of every Teamcenter export whose alphabetically first filter is
-    ``Additional Publications`` or ``ADD_OBJECTS``. The file view is also how the
-    model arrives, so a file is read once rather than twice.
+    selects — :meth:`JtFile.default_layer_filter <ferrojt.JtFile.default_layer_filter>`:
+    the active one when it names a declared filter, otherwise the **first
+    declared** one, the lowest ``LAYERFILTERnnn::`` number. That is the rule of
+    ``LayerInfo::default_filter`` in the library, of ``ferrojt convert``, of
+    ``ferrojt-viewer`` and of Siemens JT2Go, so the picture matches what the
+    JT2Go and Nova columns of ``compare_html`` show. ``--no-file-filter`` keeps
+    the stricter export rule: the active filter only, no filter at all when the
+    file names none it can honour. The file view is also how the model arrives,
+    so a file is read once rather than twice.
     """
-    if jt.suffix.lower() == ".jt" and not (args.all_layers or args.no_file_filter):
+    if jt.suffix.lower() == ".jt" and not args.all_layers:
         source = ferrojt.JtFile(str(jt))
         if source.open():
-            names = source.layer_filters()
             active = source.active_layer_filter()
-            own = active if active in names else None
+            if args.no_file_filter:
+                own = active
+            else:
+                own = source.default_layer_filter()
             name = args.layer_filter or own
             return source.model(layer_filter=name, all_layers=args.all_layers), name
     return (
@@ -413,8 +418,11 @@ def render_one(
     image, name, triangles = draw(jt, work_dir, args)
     if image is None:
         # The file holds no mesh at all: nothing to draw, and no fresh process
-        # would do better. Leave it without a picture so a later run retries it.
+        # would do better. Leave it without a picture so a later run retries it,
+        # and drop a picture an earlier (different) run left behind, which under
+        # the current options would be a lie.
         totals.blank += 1
+        out.unlink(missing_ok=True)
         print(f"BLANK {jt} (no geometry, {time.time() - started:.1f} s)", file=sys.stderr)
         return
     if not frame_is_real(image):
@@ -424,6 +432,7 @@ def render_one(
         image = render_jt_fresh(jt, name, bool(args.all_layers), frame_budget(triangles))
     if image is None or not frame_is_real(image):
         totals.blank += 1
+        out.unlink(missing_ok=True)
         print(f"BLANK {jt} ({time.time() - started:.1f} s)", file=sys.stderr)
         return
     write_picture(out, image)

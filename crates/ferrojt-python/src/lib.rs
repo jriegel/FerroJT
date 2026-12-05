@@ -638,6 +638,15 @@ impl JtFile {
             .and_then(|filter| filter.name)
     }
 
+    /// The filter a JT viewer opens the file with: the one named by
+    /// `ACTIVELAYERFILTER::` when it is declared, otherwise the first
+    /// **declared** filter (the lowest `LAYERFILTERnnn::` number), and
+    /// `None` when the file declares no filters at all — then everything
+    /// is visible.
+    fn default_layer_filter(&self) -> Option<String> {
+        self.parsed().and_then(|file| file.default_layer_filter())
+    }
+
     fn __repr__(&self) -> String {
         if self.lsg.is_some() {
             format!("JtFile({:?}, open=True)", self.file_name)

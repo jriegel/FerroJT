@@ -802,15 +802,16 @@ mod tests {
             .join("data")
             .join("ExampleFiles");
 
-        // The NX samples declare ALL (layers 1..256) and LAYCUR, and leave
-        // ACTIVELAYERFILTER:: empty, so the first declared filter decides.
+        // The NX sample declares LAYCUR (LAYERFILTER000, its current layer)
+        // and ALL (LAYERFILTER001), and leaves ACTIVELAYERFILTER:: empty, so
+        // the first declared filter — LAYCUR — decides.
         let block = sample(&root, "example_block_jt9.5.jt");
         let (model, applied) = jt_model(&block, None, false).expect("the default resolves");
-        assert_eq!(applied.as_deref(), Some("ALL"));
+        assert_eq!(applied.as_deref(), Some("LAYCUR"));
         assert_eq!(
             model.meshes.len(),
             block.to_model_unfiltered().meshes.len(),
-            "ALL covers every layer the sample uses"
+            "LAYCUR covers the layer the sample tags"
         );
 
         // A name on the command line wins, and an undeclared name is refused.

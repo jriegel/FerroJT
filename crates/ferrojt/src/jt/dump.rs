@@ -43,6 +43,12 @@ pub struct LayerInfo {
     /// Named filters keyed by filter name. The ordering is significant: the
     /// reference keeps them in a `std::map` and emits them sorted.
     pub filters: BTreeMap<String, Vec<u32>>,
+    /// The filter names in **declaration** order: `LAYERFILTERnnn::` by
+    /// ascending `nnn`, the order a CAD system wrote them and the order a
+    /// viewer lists its filter combo in. A hand-built `LayerInfo` may leave
+    /// this empty, in which case [`LayerInfo::default_filter`] falls back to
+    /// the sorted key order.
+    pub declaration: Vec<String>,
 }
 
 impl LayerInfo {
@@ -50,23 +56,35 @@ impl LayerInfo {
     ///
     /// A file that names a declared filter in `ACTIVELAYERFILTER::` opens with
     /// it. A file that declares filters but leaves that key empty — which is
-    /// what most writers do — opens with the first declared one, because the
-    /// classic viewer combo box runs `findText` on the active name and simply
-    /// stays at index 0 when that fails (`JTGui_MainWindow.cxx:475-493`). That
-    /// is why JT2Go shows only the final part of an export whose active filter
-    /// is unset. `None` means nothing is declared, so everything is visible.
+    /// what most writers do — opens with the first declared one, the
+    /// `LAYERFILTERnnn::` with the **lowest number**, because the classic
+    /// viewer combo box runs `findText` on the active name and simply stays at
+    /// index 0 when that fails (`JTGui_MainWindow.cxx:475-493`). That is why
+    /// JT2Go shows only the final part of an export whose active filter is
+    /// unset. `None` means nothing is declared, so everything is visible.
+    ///
+    /// "First declared" is the declaration order, not the sorted key order:
+    /// CAD systems put what the viewer should show into slot 000 — the CATIA
+    /// converter even repeats it in its `Creation options::` property
+    /// (`JtActiveLayerFilter=DMU (DMU)` on exports whose `LAYERFILTER000` is
+    /// `DMU (DMU)`) — and on a 378-file corpus sweep every file whose two
+    /// orders disagree draws the declaration-order geometry in JT2Go, while
+    /// the alphabetically first filter (typically `Additional Publications`)
+    /// would hide the entire model.
     ///
     /// An export uses the stricter rule of [`crate::jt::JtFile::layer_filter`]
     /// instead: there, no active filter means no filtering at all, because a CAD
     /// system such as Teamcenter declares a dozen filters while showing all the
-    /// geometry, and the alphabetically first of them can name layers that hold
-    /// none of it.
+    /// geometry, and the first of them can name layers that hold none of it.
     #[must_use]
     pub fn default_filter(&self) -> Option<&str> {
         if self.filters.contains_key(&self.active) {
             return Some(self.active.as_str());
         }
-        self.filters.keys().next().map(String::as_str)
+        self.declaration
+            .first()
+            .or_else(|| self.filters.keys().next())
+            .map(String::as_str)
     }
 }
 
@@ -371,6 +389,7 @@ pub fn scan_for_layer(stream: &[u8]) -> Vec<u32> {
 #[must_use]
 pub fn scan_for_layer_filter(stream: &[u8]) -> LayerInfo {
     let mut info = LayerInfo::default();
+    let mut declared: Vec<(u32, String)> = Vec::new();
     let mut at = 0;
     while at < stream.len() {
         if key_at(stream, at, b"ACTIVELAYERFILTER::") {
@@ -385,6 +404,10 @@ pub fn scan_for_layer_filter(stream: &[u8]) -> LayerInfo {
             continue;
         }
         if layer_filter_at(stream, at) {
+            // The three digits after "LAYERFILTER" are the declaration order.
+            let slot: u32 = stream[at + 11..at + 14]
+                .iter()
+                .fold(0, |acc, d| acc * 10 + u32::from(d - b'0'));
             at += 17;
             let mut name = String::new();
             while at < stream.len() && stream[at] != b'=' && stream[at] != 0 {
@@ -396,6 +419,7 @@ pub fn scan_for_layer_filter(stream: &[u8]) -> LayerInfo {
             }
             let mut numbers = Vec::new();
             read_numbers(stream, &mut at, &mut numbers);
+            declared.push((slot, name.clone()));
             info.filters.insert(name, numbers);
             at = skip_nul(stream, at);
             continue;
@@ -403,6 +427,8 @@ pub fn scan_for_layer_filter(stream: &[u8]) -> LayerInfo {
         at = skip_nul(stream, skip_field(stream, at));
         at = skip_nul(stream, skip_field(stream, at));
     }
+    declared.sort_by_key(|(slot, _)| *slot);
+    info.declaration = declared.into_iter().map(|(_, name)| name).collect();
     info
 }
 
@@ -960,17 +986,22 @@ mod tests {
         assert_eq!(keys, ["ALL", "LAYCUR"]);
         assert_eq!(info.filters["ALL"], vec![1, 2, 256]);
         assert_eq!(info.filters["LAYCUR"], vec![20]);
+        // Written ALL(001) first, LAYCUR(000) second: the declaration order
+        // sorts by the number, so LAYCUR comes first.
+        assert_eq!(info.declaration, ["LAYCUR", "ALL"]);
     }
 
     #[test]
-    fn the_default_filter_is_the_active_one_or_the_first_declared_one() {
+    fn the_default_filter_is_the_first_declared_one() {
         let declared = scan_for_layer_filter(
             b"LAYERFILTER001::\x00ALL=1,2,256\x00LAYERFILTER000::\x00LAYCUR=20\
               \x00ACTIVELAYERFILTER::\x00\x00",
         );
-        // Sorted by name, so a viewer lands on ALL; the export rule of
+        // Sorted by name the table starts at ALL, but the viewer lands on the
+        // first DECLARED filter, LAYERFILTER000 = LAYCUR; the export rule of
         // `JtFile::layer_filter` would filter nothing here.
-        assert_eq!(declared.default_filter(), Some("ALL"));
+        assert_eq!(declared.declaration, ["LAYCUR", "ALL"]);
+        assert_eq!(declared.default_filter(), Some("LAYCUR"));
 
         let named = scan_for_layer_filter(
             b"LAYERFILTER001::\x00ALL=1,2,256\x00LAYERFILTER000::\x00LAYCUR=20\
@@ -983,8 +1014,9 @@ mod tests {
         let unknown = LayerInfo {
             active: "NOPE".to_owned(),
             filters: declared.filters.clone(),
+            declaration: declared.declaration.clone(),
         };
-        assert_eq!(unknown.default_filter(), Some("ALL"));
+        assert_eq!(unknown.default_filter(), Some("LAYCUR"));
 
         assert_eq!(LayerInfo::default().default_filter(), None);
     }

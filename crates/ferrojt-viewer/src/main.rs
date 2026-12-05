@@ -433,10 +433,11 @@ const ALL_LAYERS: &str = "All layers";
 /// the order the file keeps them (sorted, like the reference tooling). The
 /// selected entry is `LayerInfo::default_filter`, the filter a viewer opens the
 /// file with: the one named by `ACTIVELAYERFILTER::` when that name is
-/// declared, and otherwise the first declared filter — the classic JT viewer
-/// combo box does `findText(active)` and stays at index 0 when the file names
-/// no active filter, which is why JT2Go opens a Teamcenter export showing only
-/// its FINAL PART. A file that declares no filters gets no combo at all
+/// declared, and otherwise the first **declared** filter — the
+/// `LAYERFILTERnnn::` with the lowest number. The classic JT viewer combo box
+/// does `findText(active)` and stays at index 0 when the file names no active
+/// filter, which is why JT2Go opens a Teamcenter export showing only its
+/// FINAL PART. A file that declares no filters gets no combo at all
 /// (empty entries) and everything stays visible.
 fn layer_choices(info: Option<&LayerInfo>) -> (Vec<String>, usize) {
     let Some(info) = info.filter(|info| !info.filters.is_empty()) else {
@@ -1131,26 +1132,38 @@ mod tests {
         let info = LayerInfo {
             active: String::new(),
             filters: filters.clone(),
+            declaration: vec![
+                "FINAL PART".to_string(),
+                "DAI".to_string(),
+                "OUT".to_string(),
+            ],
         };
         let (entries, index) = layer_choices(Some(&info));
         assert_eq!(entries, ["All layers", "DAI", "FINAL PART", "OUT"]);
-        assert_eq!(index, 1, "no active filter: the first declared one");
+        assert_eq!(index, 2, "no active filter: the first declared one");
 
         let info = LayerInfo {
             active: "FINAL PART".to_string(),
             filters: filters.clone(),
+            declaration: Vec::new(),
         };
         assert_eq!(layer_choices(Some(&info)).1, 2, "the named filter");
 
         let info = LayerInfo {
             active: "GONE".to_string(),
             filters: filters.clone(),
+            declaration: vec!["OUT".to_string()],
         };
-        assert_eq!(layer_choices(Some(&info)).1, 1, "unknown name: the first");
+        assert_eq!(
+            layer_choices(Some(&info)).1,
+            3,
+            "unknown name: the first declared"
+        );
 
         let info = LayerInfo {
             active: String::new(),
             filters: BTreeMap::new(),
+            declaration: Vec::new(),
         };
         assert!(
             layer_choices(Some(&info)).0.is_empty(),

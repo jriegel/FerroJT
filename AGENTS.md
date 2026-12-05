@@ -322,11 +322,12 @@ Upload with `python -m twine upload dist\*`.
   `JtFile::layer_filter(name)`: no name → the filter named by
   `ACTIVELAYERFILTER::`, and **no filter at all** when that value is empty or
   names nothing declared — the rule of `JtGltfMesh.cpp:305-308`
-  (`if (layerInfo.ActiveLayerFilter.size() != 0)`). The old fallback to the
-  **first key of the sorted `BTreeMap`** was the JT Layer combo box's habit of
-  landing on index 0 when its `findText` fails (`JTGui_MainWindow.cxx:475-493`):
-  a UI artifact, and it hid *all* geometry of every Teamcenter export whose
-  alphabetically first filter is `Additional Publications` / `[WIREFRAME]`.
+  (`if (layerInfo.ActiveLayerFilter.size() != 0)`). It has **no** fallback to
+  "the first filter" — neither the sorted first key nor the first declared one:
+  the combo-box index-0 behaviour that motivates such a fallback belongs to the
+  *display* rule (`LayerInfo::default_filter`, see the next bullet), and here a
+  fallback hid *all* geometry of every Teamcenter export whose alphabetically
+  first filter is `Additional Publications` / `[WIREFRAME]`.
   Unknown name → `Error::invalid(0, …)` listing the available names. A part with
   no tag is **kept** (deviation from `JtGltfMesh.cpp`, keeps plate1-9.5 at
   2/486); `Partition`/`MetaData`/`LOD`/`RangeLOD`/`Group`/`Instance` are never
@@ -341,27 +342,44 @@ Upload with `python -m twine upload dist\*`.
 - **The *displayed* filter is a different rule, and it lives once.**
   `LayerInfo::default_filter()` (`jt/dump.rs`, next to the struct) is the filter a
   JT viewer ends up showing: `active` when it names a declared filter, otherwise
-  `filters.keys().next()` — the combo box does `findText(ACTIVELAYERFILTER::)`,
-  fails, and stays at index 0 (`JTGui_MainWindow.cxx:475-493`). It is reached from
-  the file through `JtFile::default_layer_filter()` (`jt/model.rs`, `None` when the
+  the **first declared** one — the `LAYERFILTERnnn::` with the **lowest number**,
+  kept in `LayerInfo::declaration` (filled by `scan_for_layer_filter` from the
+  three digits in the key); `filters.keys().next()` is only the safety net when
+  `declaration` was hand-built empty. The combo box does
+  `findText(ACTIVELAYERFILTER::)`, fails, and stays at index 0
+  (`JTGui_MainWindow.cxx:475-493`), and slot 000 is what CAD systems put the
+  intended display filter into. **The declaration order is not the sorted key
+  order, and the difference is fatal**: on a 378-file sweep of
+  `C:\Data\CLA_EXPORT_JR`, 37 files have an alphabetically first filter
+  (`Additional Publications`, `[WIREFRAME]`) covering **0** triangles, and JT2Go
+  draws the declaration-order geometry in **all 37** (0 counterexamples) — e.g.
+  the CATIA export `10_fmsr_1b33fbb4…` has `DMU (DMU)=LAYERFILTER000` and its own
+  `Creation options::` property even says `JtActiveLayerFilter=DMU (DMU)`.
+  `default_filter()` is reached from the file through
+  `JtFile::default_layer_filter()` (`jt/model.rs`, `None` when the
   file declares nothing) and is what **`ferrojt-viewer`, `ferrojt-cli convert` and
   `ferrojt-cli write` open a file with**: `cli.rs::jt_model(file, name, no_filter)`
   resolves it for `convert` and for the `write --flatten` model path, the rewriter
   path of `write` resolves the same name into `WriteOptions::layer_filter`, and both
   commands print `layer filter: NAME (the default of the file)` when the flag was
-  not given. `to_model()`, the Python `layer_filter=` keyword and the library
+  not given. It is also a pyo3 method `JtFile.default_layer_filter()` (stub in
+  `_ferrojt.pyi`), which is what `tests/ferrojt_picture.py` uses.
+  `to_model()`, the Python `layer_filter=` keyword and the library
   `WriteOptions` stay on the stricter export rule above — that is why every pinned
-  count (1/12, 2/617, 2/486, 106/129067) still passes: the fallback name is `ALL`
-  for both 9.5 samples and `ALL` accepts `1..256`. Pinned by
-  `the_default_filter_is_the_active_one_or_the_first_declared_one` (`jt/dump.rs`),
+  count (1/12, 2/617, 2/486, 106/129067) still passes: the fallback name is
+  `LAYCUR` (`LAYERFILTER000`) for both 9.5 samples and `LAYCUR` covers the layer
+  their parts are tagged with (the assert in `cli.rs` and `model.rs` changed from
+  `ALL` to `LAYCUR`, the counts did not). Pinned by
+  `the_default_filter_is_the_first_declared_one` (`jt/dump.rs`),
   `a_viewer_falls_back_to_the_first_declared_filter` (`jt/model.rs` — it also
   asserts the export default still filters nothing) and
   `the_default_layer_filter_is_the_one_of_the_file` (`cli.rs`). On
-  `C:\Data\CLA_EXPORT_JR\fmsr_e1e57970…----.jt` the new CLI default is
-  `DAI_MASS_PROPERTIES` and converts **1 323 966** triangles against **1 526 194**
-  with `--no-layer-filter` and **202 228** with `OUTPUT_LINKED_GEOMETRY` — the
-  first is what JT2Go draws. `write` on a sample is byte-identical with the default
-  and with `--no-layer-filter` (proved by digest for block-9.5).
+  `C:\Data\CLA_EXPORT_JR\fmsr_e1e57970597f11f1bb5e6045bd172ff5----.jt` the CLI default is
+  still `DAI_MASS_PROPERTIES` (it is slot 000 there) and converts **1 323 966**
+  triangles against **1 526 194** with `--no-layer-filter` and **202 228** with
+  `OUTPUT_LINKED_GEOMETRY` — the first is what JT2Go draws. `write` on a sample is
+  byte-identical with the default and with `--no-layer-filter` (proved by digest
+  for block-9.5).
 - **The server sample's "36 empty representations" were a decode failure, not
   empty shapes.** `SampleJT_Server.jt` has one shape (file-view representation
   id 164, reached from many nodes) whose topological stream could not be read, so
@@ -1032,10 +1050,17 @@ Upload with `python -m twine upload dist\*`.
   triangles) can burn ~28 of those frames; the single-sample runs are stable.
   `pytest tests\test_ferrojt.py` alone remains the fast stable check.
 - **The batch picture tool (`tests/ferrojt_picture.py`) has its own three rules.**
-  It duplicates the layer-filter default in Python (the **active** filter when it
-  names a declared one, else **no filter** — never the first declared filter,
-  which is the combo box artifact and hides whole Teamcenter exports), so
-  `model_for` must keep the rule of `LayerInfo::default_filter`. A model that
+  It asks the library for the *displayed* layer-filter default through the
+  pyo3 method `JtFile.default_layer_filter()` (**active** filter when it names
+  a declared one, else the **first declared** one — lowest `LAYERFILTERnnn::`
+  number; the rule of `LayerInfo::default_filter`, of `ferrojt convert` and of
+  JT2Go, so the FerroJT column of `compare_html` matches the JT2Go and Nova
+  columns); do **not** re-derive it from `layer_filters()`, whose first key is
+  alphabetical and blanks whole Teamcenter exports.
+  `--no-file-filter` restores the stricter export rule (active filter only, else
+  no filter). `model_for` must keep that rule. A BLANK now also **unlinks** a
+  picture an earlier run left behind, so a filter change cannot leave a stale
+  all-layers frame in the page. A model that
   exports no mesh at all is a `None` from `render_glb` and counts as BLANK
   **without** the fresh-process retries (nothing can draw an empty scene), and a
   frame counts as real only if its **whole border** is lit: the fraction of

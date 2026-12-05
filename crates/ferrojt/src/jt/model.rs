@@ -1309,8 +1309,9 @@ mod tests {
         ShapeLodVertex,
     };
 
-    /// The filters of the fixture: `ALL` covers layer 1, `LAYCUR` only layer
-    /// 20, and the file leaves the active one unset.
+    /// The filters of the fixture: `ALL` (declared at slot 001) covers layer 1,
+    /// `LAYCUR` (slot 000, so it is the first DECLARED one) only layer 20, and
+    /// the file leaves the active one unset.
     const FILTERS: &[u8] = b"LAYERFILTER001::\x00ALL=1,2,256\x00LAYERFILTER000::\x00LAYCUR=20\x00ACTIVELAYERFILTER::\x00\x00";
 
     /// The same filters, but with one of them named as the active one.
@@ -1571,11 +1572,12 @@ mod tests {
 
     /// The filter an interactive viewer opens the file with is not the filter an
     /// export applies: without an active name the viewer lands on the first
-    /// declared filter, while an export keeps every part.
+    /// **declared** filter — `LAYERFILTER000`, here `LAYCUR` even though `ALL`
+    /// sorts first — while an export keeps every part.
     #[test]
     fn a_viewer_falls_back_to_the_first_declared_filter() {
         let file = fixture(Some(FILTERS), Some(TAG));
-        assert_eq!(file.default_layer_filter().as_deref(), Some("ALL"));
+        assert_eq!(file.default_layer_filter().as_deref(), Some("LAYCUR"));
         assert_eq!(
             file.layer_filter(None).expect("the fixture resolves"),
             None,
