@@ -363,7 +363,12 @@ Upload with `python -m twine upload dist\*`.
   declaration order starts at `CUTTING_GEO (BESCHNITTGEO)` but
   `NX_ReferenceSet:: = DAI_MASS_PROPERTIES` — that is what the NX viewer shows.
   An active `ACTIVELAYERFILTER::` still wins over the reference set, and a
-  reference set naming no declared filter is ignored.
+  reference set naming no declared filter is ignored. Over
+  `C:\Data\CLA_EXPORT_JR` this rule changes the default of **79 of 9,302**
+  files (`CUTTING_GEO (BESCHNITTGEO)`/`ASSEMBLY_SUPPLIER`/`3D-MASTER_DOCUMENTATION`
+  → `DAI_MASS_PROPERTIES`, or `DAI_MASS_PROPERTIES` → `FINAL_PART`); their
+  FerroJT pictures were re-rendered (`target\nx_default_sweep.py` lists the
+  files, `target\nx_rerender.py` redrew them) and `compare.html` regenerated.
   `default_filter()` is reached from the file through
   `JtFile::default_layer_filter()` (`jt/model.rs`, `None` when the
   file declares nothing) and is what **`ferrojt-viewer`, `ferrojt-cli convert` and
