@@ -49,6 +49,11 @@ pub struct LayerInfo {
     /// this empty, in which case [`LayerInfo::default_filter`] falls back to
     /// the sorted key order.
     pub declaration: Vec<String>,
+    /// Value of the `NX_ReferenceSet::` key: the reference set an NX export
+    /// names as the one to display. NX writes layer filters without ever
+    /// filling `ACTIVELAYERFILTER::` and steers the viewer through this key
+    /// instead.
+    pub reference_set: String,
 }
 
 impl LayerInfo {
@@ -72,6 +77,14 @@ impl LayerInfo {
     /// the alphabetically first filter (typically `Additional Publications`)
     /// would hide the entire model.
     ///
+    /// Before that fallback comes the `NX_ReferenceSet::` key: an NX export
+    /// declares a dozen filters and leaves `ACTIVELAYERFILTER::` empty, but
+    /// names the one to show in its reference set (for example
+    /// `NX_ReferenceSet:: = DAI_MASS_PROPERTIES` on
+    /// `fmsr_c6bb3e4a4f9411f1b65c6045bd172ff5----.jt`, whose declaration
+    /// order starts at `CUTTING_GEO (BESCHNITTGEO)`). A reference set that
+    /// names no declared filter is ignored.
+    ///
     /// An export uses the stricter rule of [`crate::jt::JtFile::layer_filter`]
     /// instead: there, no active filter means no filtering at all, because a CAD
     /// system such as Teamcenter declares a dozen filters while showing all the
@@ -80,6 +93,9 @@ impl LayerInfo {
     pub fn default_filter(&self) -> Option<&str> {
         if self.filters.contains_key(&self.active) {
             return Some(self.active.as_str());
+        }
+        if self.filters.contains_key(&self.reference_set) {
+            return Some(self.reference_set.as_str());
         }
         self.declaration
             .first()
@@ -384,8 +400,8 @@ pub fn scan_for_layer(stream: &[u8]) -> Vec<u32> {
     result
 }
 
-/// Decode the `ACTIVELAYERFILTER::` and `LAYERFILTERnnn::` keys of a meta data
-/// stream.
+/// Decode the `ACTIVELAYERFILTER::`, `NX_ReferenceSet::` and `LAYERFILTERnnn::`
+/// keys of a meta data stream.
 #[must_use]
 pub fn scan_for_layer_filter(stream: &[u8]) -> LayerInfo {
     let mut info = LayerInfo::default();
@@ -400,6 +416,17 @@ pub fn scan_for_layer_filter(stream: &[u8]) -> LayerInfo {
                 at += 1;
             }
             info.active = value;
+            at = skip_nul(stream, at);
+            continue;
+        }
+        if key_at(stream, at, b"NX_ReferenceSet::") {
+            at += 18;
+            let mut value = String::new();
+            while at < stream.len() && stream[at] != 0 {
+                value.push(stream[at] as char);
+                at += 1;
+            }
+            info.reference_set = value;
             at = skip_nul(stream, at);
             continue;
         }
@@ -1015,10 +1042,38 @@ mod tests {
             active: "NOPE".to_owned(),
             filters: declared.filters.clone(),
             declaration: declared.declaration.clone(),
+            reference_set: String::new(),
         };
         assert_eq!(unknown.default_filter(), Some("LAYCUR"));
 
         assert_eq!(LayerInfo::default().default_filter(), None);
+    }
+
+    #[test]
+    fn the_nx_reference_set_steers_the_default_filter() {
+        // An NX export: a dozen filters, an empty ACTIVELAYERFILTER::, and the
+        // reference set names which one the viewer must open with — it is NOT
+        // the declaration-order first (CUTTING_GEO).
+        let info = scan_for_layer_filter(
+            b"LAYERFILTER000::\x00CUTTING_GEO=14158\x00LAYERFILTER001::\x00DAI_MASS=13015\
+              \x00NX_ReferenceSet::\x00DAI_MASS\x00ACTIVELAYERFILTER::\x00\x00",
+        );
+        assert_eq!(info.reference_set, "DAI_MASS");
+        assert_eq!(info.default_filter(), Some("DAI_MASS"));
+
+        // An explicit active filter still wins over the reference set.
+        let active = scan_for_layer_filter(
+            b"LAYERFILTER000::\x00CUTTING_GEO=14158\x00LAYERFILTER001::\x00DAI_MASS=13015\
+              \x00NX_ReferenceSet::\x00DAI_MASS\x00ACTIVELAYERFILTER::\x00CUTTING_GEO\x00",
+        );
+        assert_eq!(active.default_filter(), Some("CUTTING_GEO"));
+
+        // A reference set that names no declared filter is ignored.
+        let bogus = scan_for_layer_filter(
+            b"LAYERFILTER000::\x00CUTTING_GEO=14158\x00LAYERFILTER001::\x00DAI_MASS=13015\
+              \x00NX_ReferenceSet::\x00NOT_THERE\x00ACTIVELAYERFILTER::\x00\x00",
+        );
+        assert_eq!(bogus.default_filter(), Some("CUTTING_GEO"));
     }
 
     #[test]

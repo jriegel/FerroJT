@@ -355,6 +355,15 @@ Upload with `python -m twine upload dist\*`.
   draws the declaration-order geometry in **all 37** (0 counterexamples) — e.g.
   the CATIA export `10_fmsr_1b33fbb4…` has `DMU (DMU)=LAYERFILTER000` and its own
   `Creation options::` property even says `JtActiveLayerFilter=DMU (DMU)`.
+  **Before the declaration-order fallback comes the `NX_ReferenceSet::` key**:
+  an NX export declares a dozen filters, leaves `ACTIVELAYERFILTER::` empty and
+  names the one to display in its reference set (`scan_for_layer_filter` reads it
+  into `LayerInfo::reference_set`, and `default_filter()` uses it when it names a
+  declared filter). On `fmsr_c6bb3e4a4f9411f1b65c6045bd172ff5----.jt` the
+  declaration order starts at `CUTTING_GEO (BESCHNITTGEO)` but
+  `NX_ReferenceSet:: = DAI_MASS_PROPERTIES` — that is what the NX viewer shows.
+  An active `ACTIVELAYERFILTER::` still wins over the reference set, and a
+  reference set naming no declared filter is ignored.
   `default_filter()` is reached from the file through
   `JtFile::default_layer_filter()` (`jt/model.rs`, `None` when the
   file declares nothing) and is what **`ferrojt-viewer`, `ferrojt-cli convert` and
@@ -373,7 +382,10 @@ Upload with `python -m twine upload dist\*`.
   `the_default_filter_is_the_first_declared_one` (`jt/dump.rs`),
   `a_viewer_falls_back_to_the_first_declared_filter` (`jt/model.rs` — it also
   asserts the export default still filters nothing) and
-  `the_default_layer_filter_is_the_one_of_the_file` (`cli.rs`). On
+  `the_default_layer_filter_is_the_one_of_the_file` (`cli.rs`), plus
+  `the_nx_reference_set_steers_the_default_filter` (`jt/dump.rs`),
+  `the_nx_reference_set_is_the_viewer_default` (`jt/model.rs`) and the reference
+  set case in the viewer's `layer_choices` test. On
   `C:\Data\CLA_EXPORT_JR\fmsr_e1e57970597f11f1bb5e6045bd172ff5----.jt` the CLI default is
   still `DAI_MASS_PROPERTIES` (it is slot 000 there) and converts **1 323 966**
   triangles against **1 526 194** with `--no-layer-filter` and **202 228** with
@@ -1052,7 +1064,8 @@ Upload with `python -m twine upload dist\*`.
 - **The batch picture tool (`tests/ferrojt_picture.py`) has its own three rules.**
   It asks the library for the *displayed* layer-filter default through the
   pyo3 method `JtFile.default_layer_filter()` (**active** filter when it names
-  a declared one, else the **first declared** one — lowest `LAYERFILTERnnn::`
+  a declared one, else the **`NX_ReferenceSet::`** name of an NX export, else
+  the **first declared** one — lowest `LAYERFILTERnnn::`
   number; the rule of `LayerInfo::default_filter`, of `ferrojt convert` and of
   JT2Go, so the FerroJT column of `compare_html` matches the JT2Go and Nova
   columns); do **not** re-derive it from `layer_filters()`, whose first key is

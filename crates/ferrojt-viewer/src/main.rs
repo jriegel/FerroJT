@@ -1137,6 +1137,7 @@ mod tests {
                 "DAI".to_string(),
                 "OUT".to_string(),
             ],
+            reference_set: String::new(),
         };
         let (entries, index) = layer_choices(Some(&info));
         assert_eq!(entries, ["All layers", "DAI", "FINAL PART", "OUT"]);
@@ -1146,6 +1147,7 @@ mod tests {
             active: "FINAL PART".to_string(),
             filters: filters.clone(),
             declaration: Vec::new(),
+            reference_set: String::new(),
         };
         assert_eq!(layer_choices(Some(&info)).1, 2, "the named filter");
 
@@ -1153,6 +1155,7 @@ mod tests {
             active: "GONE".to_string(),
             filters: filters.clone(),
             declaration: vec!["OUT".to_string()],
+            reference_set: String::new(),
         };
         assert_eq!(
             layer_choices(Some(&info)).1,
@@ -1160,10 +1163,22 @@ mod tests {
             "unknown name: the first declared"
         );
 
+        // An NX export names the combo entry through its reference set.
+        let info = LayerInfo {
+            reference_set: "DAI".to_string(),
+            ..info.clone()
+        };
+        assert_eq!(
+            layer_choices(Some(&info)).1,
+            1,
+            "no active filter, but a reference set"
+        );
+
         let info = LayerInfo {
             active: String::new(),
             filters: BTreeMap::new(),
             declaration: Vec::new(),
+            reference_set: String::new(),
         };
         assert!(
             layer_choices(Some(&info)).0.is_empty(),

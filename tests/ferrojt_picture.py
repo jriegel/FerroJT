@@ -15,7 +15,8 @@ about the camera depends on the file, so two runs of one file give the same
 picture and the pictures of two files can be compared with each other.
 
 By default a file is opened with the layer filter its own viewer would select —
-``ACTIVELAYERFILTER::`` when it names a declared filter, otherwise the first
+``ACTIVELAYERFILTER::`` when it names a declared filter, else the
+``NX_ReferenceSet::`` name of an NX export, otherwise the first
 declared one — which is what Siemens JT2Go shows for a Teamcenter export, and the
 same default ``ferrojt convert`` applies. ``--all-layers`` draws every part the
 file holds, ``--layer-filter NAME`` picks a named one, and ``--no-file-filter``
@@ -151,7 +152,8 @@ def model_for(jt: Path, args: argparse.Namespace) -> tuple["ferrojt.Model", str 
     ``--all-layers`` means no filter at all and ``--layer-filter`` is the
     caller's choice. Otherwise a JT file is opened with the filter its own viewer
     selects — :meth:`JtFile.default_layer_filter <ferrojt.JtFile.default_layer_filter>`:
-    the active one when it names a declared filter, otherwise the **first
+    the active one when it names a declared filter, else the ``NX_ReferenceSet::``
+    name of an NX export, otherwise the **first
     declared** one, the lowest ``LAYERFILTERnnn::`` number. That is the rule of
     ``LayerInfo::default_filter`` in the library, of ``ferrojt convert``, of
     ``ferrojt-viewer`` and of Siemens JT2Go, so the picture matches what the

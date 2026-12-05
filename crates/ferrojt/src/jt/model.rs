@@ -421,7 +421,8 @@ impl JtFile {
     /// The filter a viewer opens this file with, by name.
     ///
     /// This is [`LayerInfo::default_filter`] of the graph: the filter named by
-    /// `ACTIVELAYERFILTER::` when the file declares it, and otherwise the first
+    /// `ACTIVELAYERFILTER::` when the file declares it, else the filter named
+    /// by the `NX_ReferenceSet::` key of an NX export, and otherwise the first
     /// declared filter. `None` when the file declares no filter at all.
     ///
     /// Note that this is not the filter [`JtFile::to_model`] applies — an export
@@ -1592,6 +1593,24 @@ mod tests {
             bare.default_layer_filter(),
             None,
             "a file without filters has nothing to select"
+        );
+    }
+
+    /// An NX export declares its filters, leaves `ACTIVELAYERFILTER::` empty and
+    /// names the one to show in `NX_ReferenceSet::`. The viewer default follows
+    /// that name even though another filter is declared first, while the export
+    /// default stays unfiltered as always.
+    #[test]
+    fn the_nx_reference_set_is_the_viewer_default() {
+        const NX: &[u8] = b"LAYERFILTER000::\x00ALL=1,2,256\x00LAYERFILTER001::\x00LAYCUR=20\
+                            \x00NX_ReferenceSet::\x00LAYCUR\x00ACTIVELAYERFILTER::\x00\x00";
+
+        let file = fixture(Some(NX), Some(TAG));
+        assert_eq!(file.default_layer_filter().as_deref(), Some("LAYCUR"));
+        assert_eq!(
+            file.layer_filter(None).expect("the fixture resolves"),
+            None,
+            "the reference set is a display hint, it never filters an export"
         );
     }
 
