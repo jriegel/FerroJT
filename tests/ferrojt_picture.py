@@ -102,9 +102,13 @@ FRAME_MIN = 200.0
 FRAME_BORDER = 120.0
 #: How much of the border may fall below :data:`FRAME_BORDER`. A median test let
 #: a frame that was black over 47 % of its pixels through (the dark half stopped
-#: just short of half the border), so the border is judged by fraction instead:
-#: a properly framed part never touches the edge and leaves the border white.
-FRAME_BORDER_DARK = 0.01
+#: just short of half the border), so the border is judged by fraction instead.
+#: The fraction tolerated 1 % while the camera fit was an approximation; with the
+#: exact fit every model keeps a five percent white margin, so no dark border
+#: pixel is legitimate — a sweep still caught 104 of 9,302 frames with a stray
+#: dark strip on one edge (a partly drawn frame the engine produced at random),
+#: and those are now retried instead of written.
+FRAME_BORDER_DARK = float(os.environ.get("FERROJT_PICTURE_BORDER_DARK", "0.0"))
 #: Fresh processes :func:`render_jt_fresh` asks when the frames stayed blank.
 FRESH_ATTEMPTS = int(os.environ.get("FERROJT_VISUAL_PROCESSES", "3"))
 #: Seconds one fresh render process may take before it is given up on.
@@ -264,7 +268,8 @@ def frame_is_real(image: "np.ndarray") -> bool:
     over :data:`FRAME_MIN`. The background of a real frame fills the border, so
     the border is what is checked, and it is checked as a *fraction*: the median
     of a border that is dark on 49 % of its pixels still reads bright, and such
-    a half drawn frame was written as a picture.
+    a half drawn frame was written as a picture. With the exact camera fit the
+    fraction is zero: a correctly framed model never reaches the border.
     """
     array = np.asarray(image)
     if array.size == 0 or int(array[..., :3].max()) < FRAME_MIN:

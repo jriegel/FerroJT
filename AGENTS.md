@@ -1072,9 +1072,9 @@ Upload with `python -m twine upload dist\*`.
   all-layers frame in the page. A model that
   exports no mesh at all is a `None` from `render_glb` and counts as BLANK
   **without** the fresh-process retries (nothing can draw an empty scene), and a
-  frame counts as real only if its **whole border** is lit: the fraction of
-  border pixels darker than `FRAME_BORDER` (120) must stay under
-  `FRAME_BORDER_DARK` (1 %) — the old **median** rule tolerated a frame that is
+  frame counts as real only if its **whole border** is lit: no border pixel may
+  be darker than `FRAME_BORDER` (120), a tolerance of `FRAME_BORDER_DARK` (0,
+  env `FERROJT_PICTURE_BORDER_DARK`) — the old **median** rule tolerated a frame that is
   half black, and ~46 % of the first corpus sweep were such half-drawn frames
   (opaque black region + geometry elsewhere, e.g. 47 % of pixels black with the
   border median still bright). A half-drawn frame still measures over
@@ -1092,8 +1092,13 @@ Upload with `python -m twine upload dist\*`.
   `distance ≥ (c−center)·dir + max(|(c−center)·up|/tan_v, |(c−center)·right|/tan_h)`
   over all eight corners — and `MARGIN` (env `FERROJT_PICTURE_MARGIN`) is a true
   padding multiplier, default **1.05** (≈ 48 px white border at 1080p). The
-  1 % border rule is what catches *Open3D's* half-drawn frames again, not our own
-  crop. `--limit` cuts the sorted
+  zero-tolerance border rule is what catches *Open3D's* half-drawn frames again,
+  not our own crop: the audit after the exact fit still found 104 of 9,019
+  pictures with a small dark strip on one edge (≤ 0.9 % of the border), the
+  projection probe showed the geometry lands ≥ 46 px inside for exactly those
+  files, and re-rendering one gave `darkborder 0.0000` twice and `0.5693` on a
+  third attempt — random partly-drawn engine frames, which the old 1 % tolerance
+  used to accept as pictures. `--limit` cuts the sorted
   list **before** the `--workers` shards, or every worker takes N files and the
   run writes `N × workers` pictures. The frame budget **scales with the mesh**:
   `frame_budget(triangles)` gives `MAX_FRAMES` per million triangles (cap 512),
