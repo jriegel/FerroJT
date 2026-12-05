@@ -20,7 +20,10 @@ declared one — which is what Siemens JT2Go shows for a Teamcenter export, and 
 same default ``ferrojt convert`` applies. ``--all-layers`` draws every part the
 file holds, ``--layer-filter NAME`` picks a named one, and ``--no-file-filter``
 applies only the file's own ``ACTIVELAYERFILTER::`` (no filter at all when it
-names nothing it can honour).
+names nothing it can honour). One fallback is added for pictures: when the
+filter the file itself selects hides *every* triangle but the file does carry
+triangles, the picture is drawn unfiltered (logged as ``-> all layers``),
+because both the JT2Go and the Nova oracle draw those files fully.
 
 A file that already has a picture is skipped, which makes a big run resumable:
 start it again after an interruption and only the missing pictures are written. A
@@ -75,8 +78,9 @@ VIEW_DIRECTION = np.array([1.0, 1.0, 1.0]) if np is not None else None
 #: call wants nested lists.
 UP = np.array([0.0, 0.0, 1.0]) if np is not None else None
 #: Extra room around the model so edges are not flush with the frame. The
-#: projection fit below is slightly conservative, so this is well under 1.
-MARGIN = float(os.environ.get("FERROJT_PICTURE_MARGIN", "0.85"))
+#: projection fit below is exact, so this is the actual padding multiplier:
+#: 1.05 leaves a five percent white frame around the widest corner.
+MARGIN = float(os.environ.get("FERROJT_PICTURE_MARGIN", "1.05"))
 #: Opaque white background, so a part that produced no geometry is visible.
 BACKGROUND = [1.0, 1.0, 1.0, 1.0]
 
@@ -151,6 +155,15 @@ def model_for(jt: Path, args: argparse.Namespace) -> tuple["ferrojt.Model", str 
     the stricter export rule: the active filter only, no filter at all when the
     file names none it can honour. The file view is also how the model arrives,
     so a file is read once rather than twice.
+
+    One fallback the tool adds over the library rule: when the filter the file
+    itself selects hides *every* triangle but the file does carry triangles, the
+    picture is drawn unfiltered and the note ``-> all layers`` is appended to the
+    filter name. Both JT2Go and the Nova engine draw those files fully — empty
+    by their own default filter, mostly Teamcenter exports whose slot 000 is
+    ``Additional Publications`` or ``DAI_MASS_PROPERTIES`` — and a wall of blank
+    pictures says nothing, while an explicit ``--layer-filter`` stays honoured
+    exactly as asked.
     """
     if jt.suffix.lower() == ".jt" and not args.all_layers:
         source = ferrojt.JtFile(str(jt))
@@ -161,7 +174,12 @@ def model_for(jt: Path, args: argparse.Namespace) -> tuple["ferrojt.Model", str 
             else:
                 own = source.default_layer_filter()
             name = args.layer_filter or own
-            return source.model(layer_filter=name, all_layers=args.all_layers), name
+            model = source.model(layer_filter=name, all_layers=args.all_layers)
+            if args.layer_filter is None and model.triangle_count == 0:
+                unfiltered = source.model(all_layers=True)
+                if unfiltered.triangle_count > 0:
+                    return unfiltered, f"{name or 'no filter'} -> all layers"
+            return model, name
     return (
         ferrojt.open(str(jt), layer_filter=args.layer_filter, all_layers=args.all_layers),
         args.layer_filter,
@@ -203,12 +221,15 @@ def fit_camera(
 ) -> None:
     """Place the camera so that the whole bounding box fills the frame.
 
-    The part is fitted by its projection rather than by a sphere around it: the
-    eight corners of the box are measured along the camera axes, and the distance
-    is what the wider of the two spans needs at this field of view, plus half the
-    depth of the box so its near face stays inside the frustum. A sphere fit would
-    leave an elongated part at a third of the frame, which is unreadable in a wall
-    of pictures.
+    The part is fitted by its projection rather than by a sphere around it: a
+    sphere fit would leave an elongated part at a third of the frame, which is
+    unreadable in a wall of pictures. The distance is exact under perspective —
+    for every corner of the box, the eye distance that keeps that corner inside
+    the frame is its depth offset along the view axis plus its off-axis extent
+    over the tangent of the half field of view, and the widest corner wins. A
+    distance taken from the *spans* alone (as this fit once did) ignores that a
+    near corner projects larger than a far one, and silhouettes then ran over
+    the border, where :func:`frame_is_real` reads them as a half drawn frame.
     """
     center = np.asarray(box.get_center(), dtype=np.float64)
     half = np.asarray(box.get_extent(), dtype=np.float64) / 2.0
@@ -220,16 +241,15 @@ def fit_camera(
     right = np.cross(np.asarray(UP, dtype=np.float64), forward)
     right /= np.linalg.norm(right)
     up = np.cross(forward, right)
-    corners = np.stack(
-        [center + half * np.array([sx, sy, sz]) for sx in (-1.0, 1.0)
+    offsets = np.stack(
+        [half * np.array([sx, sy, sz]) for sx in (-1.0, 1.0)
          for sy in (-1.0, 1.0) for sz in (-1.0, 1.0)]
     )
-    span_v = float((corners @ up).max() - (corners @ up).min())
-    span_h = float((corners @ right).max() - (corners @ right).min())
-    depth = float(np.abs(half * 2.0) @ direction)
+    along = offsets @ direction  # how far a corner sits towards the eye
     tan_v = float(np.tan(np.radians(FOV_DEG / 2.0)))
     tan_h = tan_v * (_size[0] / _size[1])
-    distance = max(span_v / (2.0 * tan_v), span_h / (2.0 * tan_h)) + depth / 2.0
+    lateral = np.maximum(np.abs(offsets @ up) / tan_v, np.abs(offsets @ right) / tan_h)
+    distance = float((along + lateral).max())
     distance = max(distance, 1e-3) * MARGIN
     eye = center + direction * distance
     render.setup_camera(FOV_DEG, center.tolist(), eye.tolist(), UP.tolist())
@@ -326,16 +346,19 @@ def draw(jt: Path, work_dir: Path, args: argparse.Namespace) -> "tuple[np.ndarra
     return image, name, triangles
 
 
-def render_jt_fresh(jt: Path, name: str | None, all_layers: bool, budget: int = MAX_FRAMES) -> "np.ndarray | None":
+def render_jt_fresh(jt: Path, args: argparse.Namespace, budget: int = MAX_FRAMES) -> "np.ndarray | None":
     """The picture of ``jt`` from a process that has rendered nothing yet.
 
     The colour pass of a big merged mesh returns blank frames often enough that
     the frame loop alone does not always help, and one process cannot hold two
-    renderers, so the ask goes to a fresh process. ``budget`` is the frame
-    budget the fresh process gets per :func:`frame_budget`, and the timeout
-    scales with it — a mesh that needs 160 frames at roughly two and a half
-    seconds each must not be cut off at the default timeout. Returns ``None``
-    when no fresh process produced a frame that passed :func:`frame_is_real`.
+    renderers, so the ask goes to a fresh process. The filter options are passed
+    through as the caller stated them, not as the filter :func:`model_for`
+    resolved, so the child applies the same default filter and the same
+    empty-filter fallback. ``budget`` is the frame budget the fresh process gets
+    per :func:`frame_budget`, and the timeout scales with it — a mesh that needs
+    160 frames at roughly two and a half seconds each must not be cut off at the
+    default timeout. Returns ``None`` when no fresh process produced a frame
+    that passed :func:`frame_is_real`.
     """
     timeout = max(FRESH_TIMEOUT, budget * 6)
     last: "np.ndarray | None" = None
@@ -349,10 +372,12 @@ def render_jt_fresh(jt: Path, name: str | None, all_layers: bool, budget: int = 
             f"{_size[0]}x{_size[1]}",
             "--once",
         ]
-        if name:
-            step += ["--layer-filter", name]
-        if all_layers:
+        if args.layer_filter:
+            step += ["--layer-filter", args.layer_filter]
+        if args.all_layers:
             step += ["--all-layers"]
+        if args.no_file_filter:
+            step += ["--no-file-filter"]
         with tempfile.TemporaryDirectory() as scratch:
             picture = Path(scratch) / "frame.png"
             step += ["--once-out", str(picture)]
@@ -429,7 +454,7 @@ def render_one(
         # A blank frame is never a picture worth keeping: ask a fresh process,
         # and if that stays blank too leave the file without a picture so that a
         # resume of the run tries it again.
-        image = render_jt_fresh(jt, name, bool(args.all_layers), frame_budget(triangles))
+        image = render_jt_fresh(jt, args, frame_budget(triangles))
     if image is None or not frame_is_real(image):
         totals.blank += 1
         out.unlink(missing_ok=True)

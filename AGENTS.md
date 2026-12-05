@@ -1058,7 +1058,16 @@ Upload with `python -m twine upload dist\*`.
   columns); do **not** re-derive it from `layer_filters()`, whose first key is
   alphabetical and blanks whole Teamcenter exports.
   `--no-file-filter` restores the stricter export rule (active filter only, else
-  no filter). `model_for` must keep that rule. A BLANK now also **unlinks** a
+  no filter). `model_for` must keep that rule — **plus one tool-level fallback**:
+  when the filter the *file* selected hides every triangle but the file does
+  carry triangles, the picture is drawn unfiltered and the log line reads
+  `-> all layers` (an explicit `--layer-filter` stays honoured exactly). ~35 % of
+  the 1,137 no-geometry BLANKs of the first filter-correct sweep are of that kind
+  (`FINAL_PART` / `Additional Publications` at slot 000 hiding everything, e.g.
+  `1_fmsr_053abaa2…` 0 tris filtered against 16,962 unfiltered), and **both** the
+  JT2Go and the Nova oracle draw those files fully — the library's
+  `default_filter` rule stays as pinned (it cannot know about emptiness, which is
+  a property of the geometry). A BLANK now also **unlinks** a
   picture an earlier run left behind, so a filter change cannot leave a stale
   all-layers frame in the page. A model that
   exports no mesh at all is a `None` from `render_glb` and counts as BLANK
@@ -1070,8 +1079,21 @@ Upload with `python -m twine upload dist\*`.
   (opaque black region + geometry elsewhere, e.g. 47 % of pixels black with the
   border median still bright). A half-drawn frame still measures over
   `FRAME_MIN` somewhere, which is the failure mode the plain brightness test
-  cannot see. Geometry never touches the border (`fit_camera` margin), so a real
-  frame always has an all-white border. `--limit` cuts the sorted
+  cannot see. Geometry never touches the border, so a real
+  frame always has an all-white border — and since the **exact perspective**
+  `fit_camera` that is actually true: the old fit took the distance from the
+  orthographic *spans* of the box corners and then multiplied by `MARGIN 0.85`
+  (a "conservative" zoom-**in** — the fit was in fact *not* conservative: a near
+  corner projects larger than a far one), so ~126 files of the first
+  filter-correct sweep had their silhouette clipped at the image edge and
+  `frame_is_real` read the 1.3 % dark border as a half-drawn frame (the frames
+  were fully drawn, `frames_probe` showed border-dark 0.013 with everything
+  else stable). Now `fit_camera` solves the real constraint per corner —
+  `distance ≥ (c−center)·dir + max(|(c−center)·up|/tan_v, |(c−center)·right|/tan_h)`
+  over all eight corners — and `MARGIN` (env `FERROJT_PICTURE_MARGIN`) is a true
+  padding multiplier, default **1.05** (≈ 48 px white border at 1080p). The
+  1 % border rule is what catches *Open3D's* half-drawn frames again, not our own
+  crop. `--limit` cuts the sorted
   list **before** the `--workers` shards, or every worker takes N files and the
   run writes `N × workers` pictures. The frame budget **scales with the mesh**:
   `frame_budget(triangles)` gives `MAX_FRAMES` per million triangles (cap 512),
@@ -1090,6 +1112,11 @@ Upload with `python -m twine upload dist\*`.
   is a deliberate BLANK, not a crash — so `render_jt_fresh` treats return codes
   0 and 1 alike (no note), returns `None` for "no picture", and only records a
   note (and raises after the attempts) for a child that died some other way.
+  `render_jt_fresh` forwards the caller's **filter flags** as given
+  (`--layer-filter` / `--all-layers` / `--no-file-filter`), never the filter name
+  `model_for` resolved — the resolved name carries the `-> all layers` note and
+  would not be a real filter; the child re-resolves the file default and applies
+  the same fallback itself.
   Child stderr always carries the FEngine/Vulkan banner, so never treat
   non-empty stderr as an error.
 - **The JT2Go/HTML corpus tools (`tests/jt2go_batch.py`, `tests/compare_html.py`)
