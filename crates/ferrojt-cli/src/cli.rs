@@ -44,6 +44,10 @@ pub enum Command {
     Convert(ConvertArgs),
     /// Write a file back out as JT, optionally filtered.
     Write(WriteArgs),
+    /// Rewrite a JT file smaller: only the geometry the default layer filter
+    /// shows and only LOD 0 survive.
+    #[command(name = "jt2jt")]
+    Jt2Jt(Jt2JtArgs),
     /// List the scene graph.
     Ls(LsArgs),
 }
@@ -190,6 +194,59 @@ pub struct WriteArgs {
     /// first group survives because a JT shape node holds one material.
     #[arg(long, conflicts_with = "all_lods")]
     pub flatten: bool,
+
+    /// Replace the output file if it exists.
+    #[arg(short = 'y', long)]
+    pub force: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct Jt2JtArgs {
+    /// JT file to read.
+    pub input: PathBuf,
+
+    /// Output file. Defaults to the input name with `.slim.jt` appended.
+    #[arg(short, long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
+
+    /// Named layer filter to apply. Without this the filter of the file is
+    /// used: the one it declares as active, the name of its NX reference set
+    /// when it has one, or its first declared filter — the state a JT viewer
+    /// shows. This is the command's whole point: everything the filter hides is
+    /// dropped from the output.
+    #[arg(long, value_name = "NAME", conflicts_with = "all_layers")]
+    pub layer_filter: Option<String>,
+
+    /// Keep every part and ignore the layer filters of the file. The output is
+    /// then only pruned of its coarse levels of detail.
+    #[arg(long)]
+    pub all_layers: bool,
+
+    /// Keep every level of detail instead of only LOD 0. Turns off the second
+    /// half of what this command shrinks; it exists to compare the result.
+    #[arg(long)]
+    pub all_lods: bool,
+
+    /// DEFLATE the rebuilt scene graph. On by default — a consumer that is
+    /// strict about the specification refuses a scene graph stored raw.
+    #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
+    pub compress: bool,
+
+    /// Rewrite the file at another JT revision: 8.0, 8.1, 9.5 or 10.3. Without
+    /// this the file keeps the revision it was read at. Only revisions of the
+    /// same representation family can be exchanged, and a revision change
+    /// re-encodes every shape, which a mesh that is not a closed two-manifold
+    /// does not survive.
+    #[arg(long, value_name = "VERSION", value_parser = parse_jt_version)]
+    pub jt_version: Option<JtVersion>,
+
+    /// Keep the data segments no node references: the `XT B-Rep`,
+    /// `MultiXT B-Rep`, `STT` and wireframe payloads a CAD system attaches for
+    /// its own re-import. They are dropped by default — nothing in a viewer
+    /// reads them and they often outweigh the tessellation — and this flag is
+    /// the escape hatch for a consumer that wants the solid model back.
+    #[arg(long)]
+    pub keep_data_segments: bool,
 
     /// Replace the output file if it exists.
     #[arg(short = 'y', long)]
@@ -476,6 +533,7 @@ pub fn write(args: &WriteArgs) -> Result<()> {
         all_lods: args.all_lods,
         no_layer_filter: args.no_layer_filter,
         layer_filter: applied_filter.clone(),
+        drop_unreferenced_segments: false,
         compress: args.compress,
         version: args.jt_version,
     };
@@ -535,6 +593,111 @@ pub fn write(args: &WriteArgs) -> Result<()> {
             before.1
         );
     }
+    Ok(())
+}
+
+/// Shrink a JT file: the geometry the default layer filter hides never reaches
+/// the output, and only the finest level of detail (LOD 0) is kept. Both halves
+/// together are what makes the written file way smaller than its source.
+pub fn jt2jt(args: &Jt2JtArgs) -> Result<()> {
+    let file = jt_file(&args.input)?;
+    let output = args
+        .output
+        .clone()
+        .unwrap_or_else(|| slim_jt_output(&args.input));
+    if output.exists() && !args.force {
+        bail!("{} exists; pass --force to overwrite", output.display());
+    }
+
+    // The same rule `convert`, `write` and the viewer open a file with: the
+    // filter the file points at itself (active, NX reference set, or first
+    // declared). `--all-layers` opts out and keeps every part.
+    let applied_filter = if args.all_layers {
+        None
+    } else {
+        args.layer_filter
+            .clone()
+            .or_else(|| file.default_layer_filter())
+    };
+    let options = ferrojt::jt::WriteOptions {
+        all_lods: args.all_lods,
+        no_layer_filter: args.all_layers,
+        layer_filter: applied_filter.clone(),
+        drop_unreferenced_segments: !args.keep_data_segments,
+        compress: args.compress,
+        version: args.jt_version,
+    };
+    let bar = spinner("JT");
+    ferrojt::jt::write_to_file(&file, &output, &options)
+        .map_err(|err| map_error(&args.input, err))
+        .with_context(|| format!("writing {}", output.display()))?;
+    finish(bar);
+
+    let source_bytes = std::fs::metadata(&args.input)
+        .with_context(|| format!("reading {}", args.input.display()))?
+        .len();
+    let written = ferrojt::jt::JtFile::open(&output)
+        .map_err(|err| map_error(&output, err))
+        .with_context(|| format!("reading {} back", output.display()))?;
+    let before = summarize(&file)?;
+    let after = summarize(&written)?;
+    let out_bytes = std::fs::metadata(&output)
+        .with_context(|| format!("reading {}", output.display()))?
+        .len();
+    println!(
+        "{} -> {} [JT {}]  {} nodes, {} representations, {} segments",
+        args.input.display(),
+        output.display(),
+        written.header.version_text(),
+        after.0,
+        after.1,
+        written.toc.len()
+    );
+    if let Some(name) = applied_filter.as_deref() {
+        let note = if args.layer_filter.is_some() {
+            ""
+        } else {
+            " (the default of the file)"
+        };
+        println!("    layer filter: {name}{note}");
+    } else {
+        println!("    layer filter: none (every layer kept)");
+    }
+    if args.all_lods {
+        println!("    levels of detail: all kept");
+    } else {
+        println!("    levels of detail: only LOD 0 kept");
+    }
+    if !args.keep_data_segments {
+        let dropped = file
+            .toc
+            .iter()
+            .filter(|entry| {
+                !matches!(entry.kind, 1 | 31)
+                    && !(6..=16).contains(&entry.kind)
+                    && !written.toc.iter().any(|kept| kept.guid == entry.guid)
+            })
+            .count();
+        if dropped != 0 {
+            println!("    data segments: {dropped} unreferenced segments dropped");
+        }
+    }
+    if before != after {
+        println!(
+            "  filtered: {} nodes and {} representations dropped",
+            before.0.saturating_sub(after.0),
+            before.1.saturating_sub(after.1)
+        );
+    }
+    let share = if source_bytes == 0 {
+        0.0
+    } else {
+        100.0 * out_bytes as f64 / source_bytes as f64
+    };
+    println!(
+        "    {} bytes -> {} bytes ({share:.1} % of the source)",
+        source_bytes, out_bytes
+    );
     Ok(())
 }
 
@@ -672,6 +835,12 @@ fn default_output(input: &Path, format: Option<TargetFormat>) -> PathBuf {
 fn default_jt_output(input: &Path) -> PathBuf {
     let stem = input.file_stem().unwrap_or_default().to_string_lossy();
     input.with_file_name(format!("{stem}.out.jt"))
+}
+
+/// `<stem>.slim.jt` beside the input: the default output name of `jt2jt`.
+fn slim_jt_output(input: &Path) -> PathBuf {
+    let stem = input.file_stem().unwrap_or_default().to_string_lossy();
+    input.with_file_name(format!("{stem}.slim.jt"))
 }
 
 fn spinner(label: &str) -> ProgressBar {
@@ -884,6 +1053,127 @@ mod tests {
         let text = std::fs::read_to_string(&output).expect("dump output");
         let value: serde_json::Value = serde_json::from_str(&text).expect("the dump is JSON");
         assert_eq!(value.as_array().map(Vec::len), Some(2));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    fn parse_jt2jt(args: &[&str]) -> Jt2JtArgs {
+        match Cli::try_parse_from(args).expect("valid arguments").command {
+            Command::Jt2Jt(args) => args,
+            other => panic!("expected the jt2jt subcommand, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn jt2jt_arguments_default_to_the_slimming_form() {
+        let args = parse_jt2jt(&["ferrojt", "jt2jt", "gear.jt"]);
+        assert_eq!(args.input, PathBuf::from("gear.jt"));
+        assert_eq!(args.output, None);
+        assert_eq!(args.layer_filter, None);
+        assert!(
+            !args.all_layers,
+            "the filter of the file applies by default"
+        );
+        assert!(!args.all_lods, "only LOD 0 is written by default");
+        assert!(args.compress);
+        assert_eq!(args.jt_version, None);
+        assert!(
+            !args.keep_data_segments,
+            "segments no node references are dropped by default"
+        );
+        assert!(!args.force);
+
+        let args = parse_jt2jt(&[
+            "ferrojt",
+            "jt2jt",
+            "gear.jt",
+            "--all-layers",
+            "--all-lods",
+            "--keep-data-segments",
+        ]);
+        assert!(args.all_layers && args.all_lods && args.keep_data_segments);
+
+        let args = parse_jt2jt(&[
+            "ferrojt",
+            "jt2jt",
+            "gear.jt",
+            "--layer-filter",
+            "FINAL_PART",
+        ]);
+        assert_eq!(args.layer_filter.as_deref(), Some("FINAL_PART"));
+
+        let error = Cli::try_parse_from([
+            "ferrojt",
+            "jt2jt",
+            "gear.jt",
+            "--layer-filter",
+            "ALL",
+            "--all-layers",
+        ])
+        .expect_err("a named filter and --all-layers conflict");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::ArgumentConflict,
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_slim_output_name_keeps_a_multi_dot_stem() {
+        assert_eq!(
+            slim_jt_output(Path::new("part.jt")),
+            PathBuf::from("part.slim.jt")
+        );
+        assert_eq!(
+            slim_jt_output(Path::new("example_block_jt9.5.jt")),
+            PathBuf::from("example_block_jt9.5.slim.jt")
+        );
+    }
+
+    #[test]
+    fn a_slim_rewrite_shrinks_a_file_and_refuses_to_overwrite() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("the workspace root")
+            .join("data")
+            .join("ExampleFiles");
+        let input = root.join("example_block_jt10.3.jt");
+        let directory =
+            std::env::temp_dir().join(format!("ferrojt-cli-jt2jt-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("temporary directory");
+        let output = directory.join("block.slim.jt");
+        let source = std::fs::read(&input).expect("sample");
+
+        let args = Jt2JtArgs {
+            input: input.clone(),
+            output: Some(output.clone()),
+            layer_filter: None,
+            all_layers: false,
+            all_lods: false,
+            compress: true,
+            jt_version: None,
+            keep_data_segments: false,
+            force: false,
+        };
+        jt2jt(&args).expect("the slim rewrite");
+        let slim = std::fs::read(&output).expect("slim output");
+        assert!(
+            slim.len() < source.len(),
+            "the slim file has to be smaller: {} against {} bytes",
+            slim.len(),
+            source.len()
+        );
+        assert!(
+            ferrojt::jt::JtFile::open(&output).is_ok(),
+            "the slim file reads back"
+        );
+
+        jt2jt(&args).expect_err("an existing output is refused without --force");
+        let args = Jt2JtArgs {
+            force: true,
+            ..args
+        };
+        jt2jt(&args).expect("--force overwrites");
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

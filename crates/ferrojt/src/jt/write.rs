@@ -13,6 +13,15 @@
 //! encodings the reader decodes but does not re-encode. Such a segment is left
 //! out only when every node that referenced it is gone.
 //!
+//! [`WriteOptions::drop_unreferenced_segments`] makes the rewrite slimmer
+//! again: a data segment no node of the *source* file references anywhere —
+//! an NX `XT B-Rep`, `MultiXT B-Rep`, `STT` or wireframe segment, which a CAD
+//! system finds through the segment type in the TOC table and which carries
+//! the exact solid model, not the picture — is left out even though nothing
+//! referred to it and would have to stop referring to it. The tessellated
+//! scene then survives on its own; a consumer that wanted the B-rep simply
+//! finds none.
+//!
 //! [`WriteOptions::version`] can ask for another JT revision. Rewriting the
 //! scene graph at another revision is a matter of the version gates the reader
 //! uses, and the segments in between are copied unchanged — that works for the
@@ -91,6 +100,16 @@ pub struct WriteOptions {
     ///
     /// Combining this with [`WriteOptions::no_layer_filter`] is an error.
     pub layer_filter: Option<String>,
+    /// Leave out the data segments no node of the source file references.
+    ///
+    /// Off by default, which copies every segment that is not dropped because
+    /// its referrers are gone — what makes a plain rewrite content preserving.
+    /// On, a segment that no late load of the source scene graph points at and
+    /// that is not the scene graph, a shape representation or the file's info
+    /// segment is left out as well: the B-rep, `STT` and wireframe payloads a
+    /// CAD system attaches to a file for its own re-import, which a viewer
+    /// never reads and which easily outweigh the tessellation itself.
+    pub drop_unreferenced_segments: bool,
     /// DEFLATE the rebuilt scene graph.
     ///
     /// On by default, and it should stay on: a segment of a type that carries a
@@ -124,6 +143,7 @@ impl Default for WriteOptions {
             all_lods: false,
             no_layer_filter: false,
             layer_filter: None,
+            drop_unreferenced_segments: false,
             compress: true,
             version: None,
         }
@@ -288,6 +308,10 @@ fn collect_kinds(
         return Ok(());
     }
     let kept = &plan.kept[index];
+    if kept.pruned {
+        path.remove(&pos);
+        return Ok(());
+    }
     let node = &graph.nodes[kept.pos].node;
     for load in &kept.loads {
         let Some(at) = graph.loaded_pos(load) else {
@@ -395,6 +419,10 @@ struct Kept {
     children: Vec<Option<usize>>,
     /// The instantiated subtree, as an index into the kept list.
     target: Option<usize>,
+    /// True when a layer filter rejected the node: it keeps its slot in the
+    /// kept list, so the indices of everything else stay stable, but it is
+    /// not written out and no list may refer to it.
+    pruned: bool,
 }
 
 /// What a rewrite keeps.
@@ -413,9 +441,11 @@ struct Plan {
 impl Plan {
     /// Decide which nodes survive the level-of-detail and layer filters.
     ///
-    /// The walk mirrors [`JtFile::to_model`]: a part the layer filter rejects
-    /// keeps its node but loses its attributes, its representations and its
-    /// children, and below a range LOD only the finest tier that has geometry
+    /// The walk mirrors [`JtFile::to_model`] for what it keeps visible: a part
+    /// the layer filter rejects is pruned from the written file together with
+    /// every instance that refers to it — a strict consumer refuses a file
+    /// whose instance names a node without representation — and below a range
+    /// LOD only the finest tier that has geometry
     /// keeps its representations — an empty LOD0 falls through to the next one.
     /// A subtree reached more than once — an instance and the
     /// shape it instantiates — is kept once, so the rewrite stays an instance
@@ -452,6 +482,7 @@ impl Plan {
             loads: Vec::new(),
             children: Vec::new(),
             target: None,
+            pruned: false,
         });
         let node = &graph.nodes[pos].node;
         let drawn = match node {
@@ -459,6 +490,7 @@ impl Plan {
             _ => true,
         };
         if !drawn {
+            self.kept[index].pruned = true;
             return index;
         }
 
@@ -514,6 +546,11 @@ impl Plan {
         if let Some(target) = graph.instance_target(node) {
             let kept = self.walk(graph, options, filter, target, tier.for_child());
             self.kept[index].target = Some(kept);
+            // An instance whose part a layer filter pruned would name a node
+            // the file no longer holds, so it goes with it.
+            if self.kept[kept].pruned {
+                self.kept[index].pruned = true;
+            }
         }
         index
     }
@@ -567,6 +604,9 @@ impl Writer<'_> {
         let mut next = 0i32;
         let mut seen: HashSet<usize> = HashSet::new();
         for kept in &self.plan.kept {
+            if kept.pruned {
+                continue;
+            }
             self.ids.insert(self.graph.nodes[kept.pos].id, next);
             next += 1;
             for at in &kept.attributes {
@@ -786,16 +826,37 @@ impl Writer<'_> {
     }
 
     /// Segments the source file references but no surviving node does.
+    ///
+    /// With [`WriteOptions::drop_unreferenced_segments`], everything the source
+    /// file itself never references joins the set: a B-rep, `STT` or wireframe
+    /// payload has no referrer in the scene graph by design — a CAD system
+    /// finds it by segment type in the TOC table — so it would otherwise be
+    /// copied into every rewrite forever. The LSG, the shape representations
+    /// and the info segment are never in that half of the set.
     fn dropped_segments(&self) -> HashSet<Guid> {
-        let mut all: HashSet<Guid> = HashSet::new();
+        let mut referenced: HashSet<Guid> = HashSet::new();
         for stored in &self.graph.nodes {
             for load in stored.node.late_loads() {
                 if let Some(at) = self.graph.loaded_pos(load) {
-                    all.insert(self.graph.loaded[at].segment);
+                    referenced.insert(self.graph.loaded[at].segment);
                 }
             }
         }
+        let mut all = referenced.clone();
         all.retain(|guid| !self.plan.segments.contains(guid));
+        if self.options.drop_unreferenced_segments {
+            for entry in &self.file.toc {
+                if entry.guid == self.file.header.lsg_guid
+                    || is_shape_segment(entry.kind)
+                    || entry.kind == 31
+                    || referenced.contains(&entry.guid)
+                    || self.plan.segments.contains(&entry.guid)
+                {
+                    continue;
+                }
+                all.insert(entry.guid);
+            }
+        }
         all
     }
 
@@ -816,6 +877,9 @@ impl Writer<'_> {
         // the first node that refers to it.
         let mut written: HashSet<usize> = HashSet::new();
         for (index, kept) in self.plan.kept.iter().enumerate() {
+            if kept.pruned {
+                continue;
+            }
             let node = &self.graph.nodes[kept.pos].node;
             let out = OutNode {
                 id: kept_ids[index],
@@ -827,6 +891,7 @@ impl Writer<'_> {
                 children: kept
                     .children
                     .iter()
+                    .filter(|child| child.is_none_or(|child| !self.plan.kept[child].pruned))
                     .map(|child| child.map_or(-1, |child| kept_ids[child]))
                     .collect(),
                 target: kept.target.map(|at| kept_ids[at]),

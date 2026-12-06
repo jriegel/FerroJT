@@ -10,7 +10,7 @@ file back out as JT. Read this before changing code; the design detail lives in
 | Path | What it is |
 | --- | --- |
 | `crates/ferrojt` | The library: `model/` neutral scene graph, `codec/` binary helpers, `import/` the glTF/GLB reader (`gltf.rs`), `jt/` OpenJT reader (segment/TOC, element objects, decode codecs, `dump.rs` JSON writer), `jt/version.rs` the `JtVersion` a file is read or written at, `jt/encode.rs` the topological (dual vertex-face) encoder, `jt/hash.rs` the Jenkins lookup2 hashes a strict consumer verifies, `jt/write.rs` the JT writer, `jt/build.rs` the builder that creates a file from nothing, `jt/from_model.rs` (private) the writer that turns a neutral `Model` into a file, `model/flatten.rs` the merge of a whole file into one mesh, and `export/` glTF/GLB writer and the ASCII USD writer. |
-| `crates/ferrojt-cli` | The `ferrojt` binary (clap): `info`, `inspect`, `dump`, `convert`, `write`, `ls`. |
+| `crates/ferrojt-cli` | The `ferrojt` binary (clap): `info`, `inspect`, `dump`, `convert`, `write`, `jt2jt`, `ls`. |
 | `crates/ferrojt-python` | `pyo3` cdylib `_ferrojt`; `lib.rs` is the export view (`Model`) plus `lsg.rs` the file view (`JtLsg`/`JtNode`/`JtMesh`/`JtArray`) and `build.rs` the builder (`JtBuilder`/`NodeHandle`/`MeshHandle`/`MeshData`/`MaterialData`), `mesh.rs` the merged-mesh buffer of `Model::merged_mesh`/`ferrojt.read_mesh` and `array.rs` the buffer plumbing `JtArray` and that buffer share; `pyproject.toml` + `python/ferrojt/` + `tests/`. |
 | `crates/ferrojt-viewer` | `ferrojt-viewer` binary: egui outliner + kiss3d viewport. `meshes.rs` JT→GPU meshes, `scene.rs` row tree/transforms/LOD stacks, `lod.rs` screen-area tier selection, `tree.rs` outliner, `details.rs` key/value pane for the selected row, `backdrop.rs` viewport gradient, `lighting.rs` camera-relative lamp rig, `camera.rs` `Camera3d` wrapper that places the backdrop and turns the lamps plus `CameraPose`, the textual form of a view, `cli.rs` the command line (`--camera`), `picking.rs`, `trihedron.rs`. |
 | `python/ferrojt/` | Pure-Python package re-exporting `_ferrojt` (`__init__.py`, `_ferrojt.pyi`, `py.typed`). |
@@ -42,6 +42,14 @@ is refused, see below):
 
 ```powershell
 cargo run -p ferrojt-cli -- write data\ExampleFiles\example_block_jt9.5.jt -o target\out103.jt --force --jt-version 10.3
+```
+
+Slim a file — `jt2jt` drops the geometry the file's default layer filter hides,
+writes only LOD 0, and leaves out the data segments no surviving node references
+(Python: `JtFile.jt2jt(path)`, default output `<stem>.slim.jt`):
+
+```powershell
+cargo run -p ferrojt-cli -- jt2jt data\ExampleFiles\example_block_jt9.5.jt -o target\slim.jt --force
 ```
 
 Build a file from nothing (the builder, not the writer):
@@ -1357,6 +1365,32 @@ Upload with `python -m twine upload dist\*`.
   body by hand, the 64-bit vertex binding is **8** bytes (flag + `i32` + 3), not
   9, and a count-0 package decodes to `Payload::Null(vec![])` — test emptiness
   with `out_val_count()`, never `is_empty()`.
+- **`jt2jt` is the slimming rewrite** (CLI `jt2jt`, `JtFile.jt2jt`, `cli.rs::jt2jt`):
+  a `write` with three extra defaults — the **viewer default filter** of the file
+  (`file.default_layer_filter()`: `ACTIVELAYERFILTER::`, else `NX_ReferenceSet::`,
+  else the first declared filter), **LOD 0 only**, and `WriteOptions::drop_unreferenced_segments`
+  (`keep_data_segments=false`). Output name `<stem>.slim.jt`; `--layer-filter` /
+  `--all-layers` / `layer_filter=` / `all_layers=` override the first lever as usual.
+  The drop rule has **two halves**: any segment guid that appears in a late load of
+  a surviving node is **never** dropped (that alone protects every Material /
+  Property / ShapeAttributeData / PMI segment of every reference sample), and
+  otherwise only TOC-listed segments are droppable — never the LSG, never a shape
+  segment (kind 6..=16), never the info segment (kind 31). The two halves are each
+  pinned: with all segments referenced, a slim write is **byte-for-byte identical**
+  to a plain write on all six samples, and `example_block_jt10.3.jt` — whose
+  Material/Property/PMI/B-rep rows are TOC-only orphans — goes 9 360 → **5 551 B**
+  with five fewer TOC rows and an identical triangle set (`tests/write.rs`,
+  `test_jt2jt_drops_the_segments_no_node_references`). On the NX corpus file
+  (`fmsr_c6bb3e4a…`), `FINAL_PART` instead of the NX default filter takes the file
+  from **1 716 823 B to 113 382 B** (18 TOC rows, 746 654 triangles kept).
+  **The oracle measures what JT2Go draws, and JT2Go applies layer visibility
+  itself**: it draws exactly 205 369 px for the NX file whether all eleven part
+  chains are present or only the FINAL_PART chain, so the nine chains our default
+  filter drops contribute zero pixels and a slim file that keeps only hidden chains
+  is a **correct blank** (FAIL 352 = trihedron only), not a writer defect — do not
+  re-open that as a regression. Our library default (NX_ReferenceSet →
+  DAI_MASS_PROPERTIES) and JT2Go's own choice diverge on that file by design.
+  A slim file must still parse, dump as JSON and keep the LSG node count.
 - **`jtinfo.exe` is not a geometry oracle.** Its `# Triangles:` comes from
   key/value metadata, so it reports a healthy number for a file that draws
   nothing. Use it only for the structural verdict; the geometry oracle is

@@ -108,6 +108,44 @@ def write_sample(name: str, target: Path, **options: object) -> Path:
     return target
 
 
+def test_a_slimmed_file_renders(viewer: str, tmp_path: Path) -> None:
+    """The ``jt2jt`` slimming keeps every visible pixel.
+
+    The block's default filter (LAYCUR) covers the layer its part tags, so
+    dropping the coarse tiers, the hidden parts and the segments no node
+    references may cost nothing that JT2Go draws.
+    """
+
+    source = SAMPLES / "example_block_jt9.5.jt"
+    jt = ferrojt.JtFile(str(source))
+    assert jt.open(), "the sample could not be read"
+    slim = tmp_path / "block95.slim.jt"
+    assert jt.jt2jt(str(slim)), "the slim rewrite failed"
+    assert slim.stat().st_size < source.stat().st_size
+    draw(viewer, slim)
+
+
+#: An NX export outside the repository whose parts sit in layer-filtered
+#: chains. JT2Go shows the ``FINAL_PART`` chain and draws **zero** pixels for
+#: every other chain, so a slim file that keeps only hidden chains legitimately
+#: measures 352 — a correct blank, not a writer defect. Filtered to the visible
+#: chain, the slim file must draw like the source.
+CORPUS_NX = Path(r"C:\Data\CLA_EXPORT_JR") / "fmsr_c6bb3e4a4f9411f1b65c6045bd172ff5----.jt"
+
+
+def test_a_slimmed_corpus_file_keeps_what_the_viewer_shows(viewer: str, tmp_path: Path) -> None:
+    """Slimming to the visible chain of a real CAD export still draws."""
+
+    if not CORPUS_NX.is_file():
+        pytest.skip(f"{CORPUS_NX} is not present")
+    jt = ferrojt.JtFile(str(CORPUS_NX))
+    assert jt.open(), "the corpus file could not be read"
+    slim = tmp_path / "nx_final.slim.jt"
+    assert jt.jt2jt(str(slim), layer_filter="FINAL_PART"), "the slim rewrite failed"
+    assert slim.stat().st_size < CORPUS_NX.stat().st_size
+    draw(viewer, slim)
+
+
 def test_a_rewritten_file_renders(viewer: str, tmp_path: Path) -> None:
     """A file re-serialised at its own revision still draws.
 

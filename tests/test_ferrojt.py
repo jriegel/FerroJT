@@ -1036,6 +1036,89 @@ def test_write_jt_rejects_an_impossible_layer_choice(tmp_path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# ``jt2jt``: the slimming rewrite.
+#
+# The default applies the layer filter the file itself points at, keeps only
+# LOD 0 and drops the data segments no surviving node references any more.
+# What must never happen is losing anything a node still refers to, so on the
+# samples whose segments are all referenced the file only shrinks by its
+# coarse tiers — and only the JT 10.3 block carries orphans for the drop rule.
+# ---------------------------------------------------------------------------
+
+BLOCK_103 = SAMPLES / "example_block_jt10.3.jt"
+needs_block103 = pytest.mark.skipif(
+    not BLOCK_103.is_file(), reason="no JT 10.3 sample in data/ExampleFiles"
+)
+
+
+@needs_sample
+def test_jt2jt_writes_a_smaller_file_with_only_lod_zero(tmp_path) -> None:
+    jt = ferrojt.JtFile(str(BLOCK_95))
+    assert jt.open()
+    target = tmp_path / "block.slim.jt"
+    assert jt.jt2jt(str(target)) is True
+
+    assert target.stat().st_size < BLOCK_95.stat().st_size
+    slim = ferrojt.JtFile(str(target))
+    assert slim.open()
+    assert slim.lsg.node_count == 10, "nodes are never dropped"
+    assert slim.lsg.representation_count == 1
+    assert slim.model().triangle_count == 12
+    assert json.loads(slim.json())["LSG"] is not None
+
+
+@needs_sample
+def test_jt2jt_names_the_default_output_after_the_input(tmp_path) -> None:
+    source = tmp_path / "example_block_jt9.5.jt"
+    source.write_bytes(BLOCK_95.read_bytes())
+    jt = ferrojt.JtFile(str(source))
+    assert jt.open()
+    assert jt.jt2jt() is True
+
+    assert (tmp_path / "example_block_jt9.5.slim.jt").is_file()
+
+
+@needs_block103
+def test_jt2jt_drops_the_segments_no_node_references(tmp_path) -> None:
+    """The JT 10.3 block stores payloads no node of the file reads.
+
+    Dropping them is what ``--keep-data-segments`` is the escape hatch for;
+    keeping them reproduces the plain write, dropping them cuts the file to
+    well below two thirds of it.
+    """
+    jt = ferrojt.JtFile(str(BLOCK_103))
+    assert jt.open()
+    kept = tmp_path / "kept.jt"
+    slim = tmp_path / "slim.jt"
+    assert jt.jt2jt(str(kept), keep_data_segments=True) is True
+    assert jt.jt2jt(str(slim)) is True
+
+    kept_rows = len(toc_of(str(kept))["TocTable"])
+    slim_rows = len(toc_of(str(slim))["TocTable"])
+    assert slim_rows < kept_rows, "the orphan TOC rows must be gone"
+    assert slim.stat().st_size * 3 < kept.stat().st_size * 2
+
+    back = ferrojt.JtFile(str(slim))
+    assert back.open()
+    assert back.lsg.representation_count == 1
+    assert back.model().triangle_count == 12
+    assert triangle_set(str(slim)) == triangle_set(str(kept))
+
+
+@needs_sample
+def test_jt2jt_rejects_an_impossible_layer_choice(tmp_path) -> None:
+    jt = ferrojt.JtFile(str(BLOCK_95))
+    assert jt.open()
+
+    with pytest.raises(ValueError, match="cannot be combined"):
+        jt.jt2jt(str(tmp_path / "clash.jt"), layer_filter="ALL", all_layers=True)
+    with pytest.raises(ValueError, match="nope"):
+        jt.jt2jt(str(tmp_path / "nope.jt"), layer_filter="nope")
+    assert not (tmp_path / "clash.jt").exists()
+    assert not (tmp_path / "nope.jt").exists()
+
+
+# ---------------------------------------------------------------------------
 # Reading glTF and writing JT.
 #
 # ``open`` dispatches on the extension and ``save``/``to_bytes`` accept "jt",

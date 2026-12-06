@@ -144,6 +144,17 @@ class JtFile:
         version: str | None = ...,
         flatten: bool = ...,
     ) -> bool: ...
+    def jt2jt(
+        self,
+        path: str | None = ...,
+        *,
+        layer_filter: str | None = ...,
+        all_layers: bool = ...,
+        all_lods: bool = ...,
+        compress: bool = ...,
+        version: str | None = ...,
+        keep_data_segments: bool = ...,
+    ) -> bool: ...
     def model(
         self,
         *,

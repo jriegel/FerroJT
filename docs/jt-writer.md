@@ -36,9 +36,10 @@ banner is reused verbatim and the segments are copied from there.
 | --- | --- |
 | `jt::write_to_bytes(file, data, options) -> Result<Vec<u8>>` | Rebuild the file in memory. `data` is the content of the file `file` was read from. |
 | `jt::write_to_file(file, path, options) -> Result<()>` | Same, reading the source again and storing the result. |
-| `jt::WriteOptions` | `all_lods`, `no_layer_filter`, `layer_filter`, `compress`, `version`. |
+| `jt::WriteOptions` | `all_lods`, `no_layer_filter`, `layer_filter`, `drop_unreferenced_segments`, `compress`, `version`. |
 | `jt::JtVersion` | The revision to write: `8.0`, `8.1`, `9.5`, `10.3`; parses from `"9"` or `"10.3"`. |
 | `ferrojt write in.jt -o out.jt` | The CLI: writes, re-reads the result and reports both counts. `--jt-version 10.3` picks the revision. |
+| `ferrojt jt2jt in.jt` | The **slimming** rewrite — see below. Default output `<stem>.slim.jt`. |
 
 `ferrojt write --flatten` is **not** this writer. A merged mesh has no scene
 graph left to re-serialise and no source segments to copy, so it goes through
@@ -119,6 +120,46 @@ two filters:
 Nodes are never dropped, only geometry — the tree of the file keeps its shape.
 A subtree reached more than once (an `Instance` and its target) is kept once, so
 the output stays an instance instead of turning into a copy.
+
+## The slimming rewrite: `jt2jt`
+
+`ferrojt jt2jt in.jt` (and `JtFile.jt2jt(path)` in Python) is `write` with a
+purpose: produce a much smaller file that still shows the same thing. Three
+choices together do the shrinking, and all three are on by default:
+
+* **Only LOD 0** — `all_lods` stays off, so every coarse tier is gone.
+* **The filter of the file** — like `write`, the command applies
+  `JtFile::default_layer_filter()` (active filter, else the NX reference set
+  property, else the first declared filter), so the parts a JT viewer hides
+  never reach the output. `--layer-filter NAME` overrides, `--all-layers`
+  opts out.
+* **`drop_unreferenced_segments`** — a plain rewrite copies every non-LSG
+  segment byte for byte. A slim write instead drops the data segments no
+  surviving node references any more: the `XT B-Rep`, `MultiXT B-Rep`, `STT`
+  and wireframe payloads a CAD system attaches for its own re-import, which a
+  viewer never reads and which easily outweigh the tessellation. The rule has
+  two halves — a segment referenced by **any** late load of the file stays
+  (that is what protects everything a node still needs), and only TOC rows
+  that are neither the scene graph, a shape segment (types 6..16) nor the info
+  segment (type 31) can go. `--keep-data-segments` /
+  `keep_data_segments=True` is the escape hatch that restores the copy.
+
+Measured on the samples, the third lever is a no-op on five of them — every
+segment of those files is late-load-referenced, and the pinned invariant test
+is that a slim write is then **byte for byte** the plain one. Only
+`example_block_jt10.3.jt` stores orphan segments: 9 360 bytes plain against
+5 551 slim. The filter is what dominates on a real CAD export: the NX corpus
+file of `C:\Data\CLA_EXPORT_JR` goes from 1 716 823 bytes to about 113 KB.
+
+One consequence of the filter is worth stating when the strict JT2Go oracle
+judges a slim file: **JT2Go applies its own visibility rule on top.** On that
+NX file it draws exactly 205 369 ink pixels whether the file holds all eleven
+part chains or only the `FINAL_PART` chain — every other chain contributes
+zero pixels — while our library default (the file's `NX_ReferenceSet::`,
+`DAI_MASS_PROPERTIES`) keeps a chain JT2Go hides, so a default slim of that
+file measures the 352-pixel trihedron alone. That blank is *correct* for the
+filter we applied, not a writer defect; a render test therefore filters to a
+visible chain (`--layer-filter FINAL_PART`) and still requires the geometry.
 
 ## Renumbering
 

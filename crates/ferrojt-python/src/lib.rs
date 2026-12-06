@@ -8,7 +8,7 @@
 //! a glTF file. [`Model`] is the FerroJT side of the same thing and is what the
 //! exporters consume.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pyo3::exceptions::{PyNotImplementedError, PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -575,10 +575,82 @@ impl JtFile {
             all_lods,
             no_layer_filter: all_layers,
             layer_filter: layer_filter.map(str::to_string),
+            drop_unreferenced_segments: false,
             compress,
             version: revision,
         };
         Python::attach(|py| py.detach(|| ferrojt::jt::write_to_file(file, target, &options)))
+            .map_err(py_err)?;
+        Ok(true)
+    }
+
+    /// Write the file back out slimmed down and return `True`, or `False`
+    /// while the file is closed.
+    ///
+    /// This is the shrinking command: the geometry the file's default layer
+    /// filter hides never reaches the output, only the finest level of detail
+    /// (LOD 0) is kept, and the data segments no node of the file references —
+    /// the NX B-rep payloads (`XT B-Rep`, `MultiXT B-Rep`, `STT`) and
+    /// wireframes a CAD system attaches for its own re-import — are dropped as
+    /// well. A CAD export then comes out way smaller than its source, because
+    /// the solid model those segments hold outweighs the tessellation. The
+    /// tessellated scene itself survives untouched.
+    ///
+    /// The filter default is what a JT viewer shows
+    /// ([`JtFile::default_layer_filter`]): the active filter, the NX reference
+    /// set, or the first declared one; `all_layers=True` opts out, and every
+    /// part is kept. `all_lods=True` keeps every tier instead of only LOD 0,
+    /// and `keep_data_segments=True` keeps the unreferenced segments. The
+    /// `compress` and `version` keywords behave as in [`JtFile::write_jt`].
+    /// Combining `layer_filter` with `all_layers` raises `ValueError`.
+    ///
+    /// `path` names the output file; left unset it is the input name with its
+    /// extension replaced by `.slim.jt`.
+    #[pyo3(signature = (path = None, *, layer_filter = None, all_layers = false,
+                        all_lods = false, compress = true, version = None,
+                        keep_data_segments = false))]
+    #[allow(clippy::too_many_arguments)]
+    fn jt2jt(
+        &self,
+        path: Option<&str>,
+        layer_filter: Option<&str>,
+        all_layers: bool,
+        all_lods: bool,
+        compress: bool,
+        version: Option<&str>,
+        keep_data_segments: bool,
+    ) -> PyResult<bool> {
+        let Some(file) = self.parsed() else {
+            return Ok(false);
+        };
+        if layer_filter.is_some() && all_layers {
+            return Err(PyValueError::new_err(
+                "layer_filter and all_layers cannot be combined",
+            ));
+        }
+        let target = match path {
+            Some(path) => Path::new(path).to_path_buf(),
+            None => slim_output(&self.file_name),
+        };
+        let revision = jt_version(version)?;
+        // The same default `ferrojt-cli jt2jt` applies: the filter the file
+        // points at itself, not the stricter export rule.
+        let applied = if all_layers {
+            None
+        } else {
+            layer_filter
+                .map(str::to_string)
+                .or_else(|| file.default_layer_filter())
+        };
+        let options = ferrojt::jt::WriteOptions {
+            all_lods,
+            no_layer_filter: all_layers,
+            layer_filter: applied,
+            drop_unreferenced_segments: !keep_data_segments,
+            compress,
+            version: revision,
+        };
+        Python::attach(|py| py.detach(|| ferrojt::jt::write_to_file(file, &target, &options)))
             .map_err(py_err)?;
         Ok(true)
     }
@@ -662,6 +734,18 @@ impl JtFile {
     /// triangles and cloning them per call is not acceptable.
     fn parsed(&self) -> Option<&ferrojt::jt::JtFile> {
         self.lsg.as_ref().map(|graph| graph.get().file())
+    }
+}
+
+/// `<stem>.slim.jt` for the name `name`: the default output of
+/// [`JtFile::jt2jt`]. The stem is the name without its **last** extension —
+/// the samples are named `example_block_jt9.5.jt`, and an extension split at
+/// the first dot would cut the stem apart.
+fn slim_output(name: &str) -> PathBuf {
+    let path = Path::new(name);
+    match path.file_stem().and_then(|stem| stem.to_str()) {
+        Some(stem) => path.with_file_name(format!("{stem}.slim.jt")),
+        None => PathBuf::from(format!("{name}.slim.jt")),
     }
 }
 

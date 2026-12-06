@@ -28,6 +28,7 @@ fn run() -> Result<()> {
         Command::Dump(args) => cli::dump(args),
         Command::Convert(args) => cli::convert(args),
         Command::Write(args) => cli::write(args),
+        Command::Jt2Jt(args) => cli::jt2jt(args),
         Command::Ls(args) => cli::ls(args),
     }
 }

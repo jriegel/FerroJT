@@ -1417,3 +1417,113 @@ fn embedded_elements(file: &JtFile, bytes: &[u8]) -> usize {
     }
     found
 }
+
+// ---------------------------------------------------------------- a slim rewrite
+//
+// `jt2jt` writes the file with only the finest tier, the parts the default
+// layer filter hides removed, and — unlike a plain write — also drops the
+// data segments no surviving node references any more.
+
+/// The drop rule must never remove a segment a surviving node references: on
+/// every sample whose data segments are all late-load-referenced, a slim write
+/// is byte for byte the plain one.
+#[test]
+fn a_slim_write_never_drops_a_segment_a_node_references() {
+    for stem in [
+        "example_block_jt8.1.jt",
+        "example_block_jt9.5.jt",
+        "opening_protection_plate1_jt8.0.jt",
+        "opening_protection_plate1_jt9.5.jt",
+        "SampleJT_Server.jt",
+    ] {
+        let path = sample(stem);
+        let data = std::fs::read(&path).expect("sample");
+        let file =
+            JtFile::read(&path, &data).unwrap_or_else(|err| panic!("{}: {err}", name(&path)));
+        let plain =
+            jt::write_to_bytes(&file, &data, &WriteOptions::default()).expect("plain write");
+        let slim = jt::write_to_bytes(
+            &file,
+            &data,
+            &WriteOptions {
+                drop_unreferenced_segments: true,
+                ..Default::default()
+            },
+        )
+        .expect("slim write");
+        assert_eq!(
+            plain,
+            slim,
+            "{} stores no segment a surviving node does not reference — the \
+             drop rule may not change the file",
+            name(&path)
+        );
+    }
+}
+
+/// A file whose CAD system left data segments behind that no node references
+/// shrinks well below a plain write, and what survives is only what the rule
+/// protects: the scene graph, the shape representations and the info segment.
+#[test]
+fn a_slim_write_drops_the_segments_no_node_references() {
+    use std::collections::HashSet;
+
+    let path = sample("example_block_jt10.3.jt");
+    let source = std::fs::read(&path).expect("sample");
+    let file = JtFile::read(&path, &source).unwrap_or_else(|err| panic!("{}: {err}", name(&path)));
+    let plain = jt::write_to_bytes(&file, &source, &WriteOptions::default()).expect("plain write");
+    let slim = jt::write_to_bytes(
+        &file,
+        &source,
+        &WriteOptions {
+            drop_unreferenced_segments: true,
+            ..Default::default()
+        },
+    )
+    .expect("slim write");
+    assert!(
+        slim.len() * 3 / 2 < plain.len(),
+        "a plain write of the JT 10.3 block is {} bytes, the slim one should \
+         be far below it, got {}",
+        plain.len(),
+        slim.len()
+    );
+    assert!(
+        slim.len() < source.len(),
+        "a slim file must be smaller than its source: {} against {} bytes",
+        slim.len(),
+        source.len()
+    );
+
+    let plain_file = JtFile::read(&path, &plain).unwrap_or_else(|err| panic!("plain write: {err}"));
+    let slim_file = JtFile::read(&path, &slim).unwrap_or_else(|err| panic!("slim write: {err}"));
+    assert_eq!(representation_count(&slim_file), 1);
+    assert_eq!(
+        slim_file.lsg.as_ref().expect("scene graph").nodes.len(),
+        plain_file.lsg.as_ref().expect("scene graph").nodes.len(),
+        "the drop rule removes segments, never nodes"
+    );
+    assert_eq!(triangles(&slim_file), triangles(&plain_file));
+
+    // Every TOC row of the slim file is protected by the rule: the scene
+    // graph, a shape representation, the info segment, or a segment some
+    // surviving late load of the file refers to.
+    let graph = slim_file.lsg.as_ref().expect("the scene graph");
+    let referenced: HashSet<_> = graph.loaded.iter().map(|element| element.segment).collect();
+    for row in &slim_file.toc {
+        assert!(
+            row.kind == 1
+                || row.kind == 31
+                || (6..=16).contains(&row.kind)
+                || referenced.contains(&row.guid),
+            "the slim file keeps a TOC row of kind {} without a referrer",
+            row.kind
+        );
+    }
+    assert!(
+        slim_file.toc.len() < plain_file.toc.len(),
+        "the orphan rows must be gone: {} against {} TOC rows",
+        slim_file.toc.len(),
+        plain_file.toc.len()
+    );
+}
