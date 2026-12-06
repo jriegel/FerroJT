@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::json;
 
@@ -114,6 +115,21 @@ impl LayerFilter {
     }
 }
 
+/// The file bytes a lazily opened scene graph can still read from.
+///
+/// [`JtFile::read_lazy`] keeps these around so that
+/// [`JtFile::prepare_transfer`] can pull in single late-loaded segments on
+/// demand instead of parsing every one of them up front.
+#[derive(Clone, Debug)]
+struct SegmentSource {
+    /// The whole file, shared so that cloning the graph stays cheap.
+    data: Arc<[u8]>,
+    /// Header of that file, needed to read its segments.
+    header: FileHeader,
+    /// GUID to segment offset, same table as [`JtFile::offsets`].
+    offsets: HashMap<Guid, u64>,
+}
+
 /// The logical scene graph of one JT file.
 #[derive(Clone, Debug, Default)]
 pub struct SceneGraph {
@@ -130,6 +146,10 @@ pub struct SceneGraph {
     objects: HashMap<i32, ObjectRef>,
     property_ids: HashMap<i32, usize>,
     loaded_ids: HashMap<i32, usize>,
+    /// Set when the graph was opened with [`JtFile::read_lazy`]: the file
+    /// bytes that [`JtFile::prepare_transfer`] can still read segments from.
+    /// A graph read eagerly has none, and nothing there needs loading later.
+    source: Option<SegmentSource>,
 }
 
 impl SceneGraph {
@@ -277,6 +297,84 @@ impl SceneGraph {
         scan_for_layer(&stream)
     }
 
+    /// `true` when the graph was opened lazily and segments arrive on demand.
+    #[must_use]
+    pub(crate) fn is_lazy(&self) -> bool {
+        self.source.is_some()
+    }
+
+    /// Read and store the one segment a late load points at.
+    ///
+    /// Already-loaded elements and eagerly read files are a no-op. A segment
+    /// that cannot be read is reported and skipped, exactly as
+    /// [`load_late_loads`] does for the eager path.
+    fn ensure_loaded(&mut self, load: &LateLoad) {
+        if self.loaded_ids.contains_key(&load.property_id) {
+            return;
+        }
+        let Some(source) = self.source.as_ref() else {
+            return;
+        };
+        let Some(offset) = source.offsets.get(&load.guid).copied() else {
+            tracing::warn!(guid = %load.guid, "the segment of a late load is not in the TOC");
+            return;
+        };
+        let Ok(Some(element)) = read_element_of_segment(&source.data, offset, &source.header)
+        else {
+            return;
+        };
+        let pos = self.loaded.len();
+        self.loaded.push(LoadedElement {
+            property_id: load.property_id,
+            segment: load.guid,
+            segment_type: load.segment_type,
+            element,
+        });
+        self.loaded_ids.insert(load.property_id, pos);
+    }
+
+    /// Read every late load that is not a shape representation, skipping the
+    /// formats no [`Model`] transfer ever consults (B-reps, PMI, wireframes).
+    ///
+    /// The key/value streams live here: the layer filter table, the `LAYER::`
+    /// tags of a part and the node properties must all be present before the
+    /// walk can decide which parts it keeps.
+    fn load_meta_streams(&mut self) {
+        let pending: Vec<LateLoad> = self
+            .nodes
+            .iter()
+            .flat_map(|stored| stored.node.late_loads().iter().copied())
+            .filter(|load| !is_shape_segment_type(load.segment_type))
+            .filter(|load| !is_skipped_segment_type(load.segment_type))
+            .collect();
+        for load in pending {
+            self.ensure_loaded(&load);
+        }
+    }
+
+    /// Read the representations of `loads` and answer with how many of them
+    /// actually carry vertices.
+    ///
+    /// That count is what [`build_node`] would report through its `kept`
+    /// counter for the same node, which is how a level of detail span learns
+    /// whether this tier had anything to draw.
+    fn load_geometry(&mut self, loads: &[LateLoad]) -> usize {
+        let mut produced = 0;
+        for load in loads
+            .iter()
+            .filter(|load| !is_skipped_segment_type(load.segment_type))
+        {
+            self.ensure_loaded(load);
+            if self
+                .geometry_for(load)
+                .is_some_and(|geometry| !geometry.vertices.is_empty())
+            {
+                produced += 1;
+            }
+        }
+        produced
+    }
+
     fn bind_name(&mut self, id: i32, name: &str) {
         let Some(pos) = self.node_pos(id) else {
             return;
@@ -331,12 +429,65 @@ impl JtFile {
         }
 
         let lsg = match offsets.get(&header.lsg_guid).copied() {
-            Some(offset) => Some(read_scene_graph(data, offset, &header, &offsets)?),
+            Some(offset) => Some(read_scene_graph(data, offset, &header, &offsets, true)?),
             None => {
                 tracing::warn!(path = %path.display(), "the file has no logical scene graph segment");
                 None
             }
         };
+
+        Ok(JtFile {
+            path: path.to_path_buf(),
+            header,
+            toc,
+            lsg,
+            offsets,
+        })
+    }
+
+    /// Read a JT file without parsing the segments its late loads point at.
+    ///
+    /// A transfer to a [`Model`] — an export to glTF, USD or JT — draws only
+    /// the finest level of detail of the parts its layer filter accepts, but
+    /// [`JtFile::read`] parses every representation of every node: coarse
+    /// tiers, hidden parts, B-reps and PMI alike. Reading such a file through
+    /// this entry point and then calling [`JtFile::prepare_transfer`] loads
+    /// only the segments that the following `to_model*` call consults.
+    ///
+    /// A lazily opened graph is incomplete until prepared: consumers that
+    /// want the whole file — [`jt::dump`](crate::jt::dump), the JT rewriter,
+    /// the Python file view — must keep using [`JtFile::open`].
+    pub fn open_lazy(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let data = std::fs::read(path)?;
+        Self::read_lazy(path, &data)
+    }
+
+    /// Parse an in-memory JT file without its late-loaded segments.
+    ///
+    /// See [`JtFile::open_lazy`] for when to use this over [`JtFile::read`].
+    pub fn read_lazy(path: &Path, data: &[u8]) -> Result<Self> {
+        let header = segment::read_header(data)?;
+        let toc = segment::read_toc(data, header.toc_offset, &header)?;
+        let mut offsets = HashMap::new();
+        for entry in &toc {
+            offsets.insert(entry.guid, entry.offset);
+        }
+
+        let mut lsg = match offsets.get(&header.lsg_guid).copied() {
+            Some(offset) => Some(read_scene_graph(data, offset, &header, &offsets, false)?),
+            None => {
+                tracing::warn!(path = %path.display(), "the file has no logical scene graph segment");
+                None
+            }
+        };
+        if let Some(graph) = lsg.as_mut() {
+            graph.source = Some(SegmentSource {
+                data: Arc::from(data),
+                header: header.clone(),
+                offsets: offsets.clone(),
+            });
+        }
 
         Ok(JtFile {
             path: path.to_path_buf(),
@@ -499,6 +650,78 @@ impl JtFile {
         Ok(chosen)
     }
 
+    /// Read the key/value streams so that the layer filter table of a lazily
+    /// opened file becomes available.
+    ///
+    /// [`JtFile::layer_filter`] and [`JtFile::default_layer_filter`] answer
+    /// from those streams, and a file from [`JtFile::open_lazy`] has not read
+    /// them yet. An eagerly opened file is a no-op.
+    pub fn prepare_layers(&mut self) {
+        if let Some(graph) = self.lsg.as_mut() {
+            if graph.is_lazy() {
+                graph.load_meta_streams();
+            }
+        }
+    }
+
+    /// Read the segments a [`Model`] transfer actually draws.
+    ///
+    /// An eagerly opened file already has everything and loads nothing here.
+    /// A file from [`JtFile::open_lazy`] first reads the key/value streams —
+    /// they carry the `LAYER::` tags the filter consults — and then walks the
+    /// graph exactly like the model builder does, the same memo for shared
+    /// subtrees, the same layer filter, the same rule for level of detail
+    /// spans: inside a range LOD only the tiers down to the first one that
+    /// really has vertices are read, unless `all_lods`. B-reps, PMI and the
+    /// other formats a transfer never consults are never read at all.
+    ///
+    /// Pass the very `filter` the following `to_model*` call will apply,
+    /// resolved with [`JtFile::layer_filter`], so that both sides agree on
+    /// which parts are drawn.
+    pub fn prepare_transfer(&mut self, filter: Option<&LayerFilter>, all_lods: bool) {
+        let Some(graph) = self.lsg.as_mut() else {
+            return;
+        };
+        if !graph.is_lazy() {
+            return;
+        }
+        graph.load_meta_streams();
+        let Some(root) = graph.root else {
+            return;
+        };
+        plan_walk(
+            graph,
+            root,
+            &mut Built {
+                all_lods,
+                ..Built::default()
+            },
+            LodWalk::ROOT,
+            filter,
+        );
+    }
+
+    /// Resolve the layer filter `name` selects, prepare for a transfer with
+    /// it, and answer with the filter.
+    ///
+    /// `name` of `None` is the file's export default, per
+    /// [`JtFile::layer_filter`]. Use this before [`JtFile::to_model`] or
+    /// [`JtFile::to_model_with_filter`] on a file from [`JtFile::open_lazy`].
+    ///
+    /// # Errors
+    ///
+    /// See [`JtFile::to_model_with_filter`].
+    pub fn prepare_export(
+        &mut self,
+        name: Option<&str>,
+        all_lods: bool,
+    ) -> Result<Option<LayerFilter>> {
+        self.prepare_layers();
+        let filter = self.layer_filter(name)?;
+        self.prepare_transfer(filter.as_ref(), all_lods);
+        Ok(filter)
+    }
+
     /// Walk the scene graph into a [`Model`], drawing only the parts the given
     /// filter accepts and keeping either the finest or every level of detail.
     ///
@@ -549,11 +772,15 @@ impl JtFile {
 }
 
 /// Read the whole content of an LSG segment.
+///
+/// `late_loads` decides whether every late-loaded segment is pulled in as
+/// well; [`JtFile::read_lazy`] turns that off and reads them on demand.
 fn read_scene_graph(
     data: &[u8],
     offset: u64,
     header: &FileHeader,
     offsets: &HashMap<Guid, u64>,
+    late_loads: bool,
 ) -> Result<SceneGraph> {
     let segment = segment::read_segment(data, offset, header)?;
     let mut cursor = Cursor::new(&segment.body, header.order, header.major);
@@ -565,7 +792,9 @@ fn read_scene_graph(
     read_property_table(&mut cursor, &mut graph)?;
     segment.check_length(cursor.position())?;
 
-    load_late_loads(data, header, offsets, &mut graph)?;
+    if late_loads {
+        load_late_loads(data, header, offsets, &mut graph)?;
+    }
     Ok(graph)
 }
 
@@ -731,6 +960,22 @@ fn load_late_loads(
         graph.loaded_ids.insert(load.property_id, pos);
     }
     Ok(())
+}
+
+/// Segment types that hold a shape representation: the plain "Shape" type JT
+/// 9.x files use for every tier, and the "Shape LOD" types 7..16 that JT 8.x
+/// and 10.x files use for tiers 0..9.
+fn is_shape_segment_type(kind: i32) -> bool {
+    (6..=16).contains(&kind)
+}
+
+/// Segment types that hold data no [`Model`] transfer ever reads — B-reps,
+/// PMI, wireframes and similar — so the lazy path never loads them. Everything
+/// not listed here (meta data, shape attributes, unknown kinds) stays loaded,
+/// because only the shape elements themselves carry geometry and a consumer
+/// should not have to know every segment a future revision invents.
+fn is_skipped_segment_type(kind: i32) -> bool {
+    matches!(kind, 2 | 3 | 17 | 18 | 20 | 23 | 24 | 30 | 32 | 33)
 }
 
 /// Read the first object of a non-LSG segment, like `ReadSegment` does.
@@ -1018,6 +1263,60 @@ fn build_node(
     }
     model.nodes[index].children = children;
     index
+}
+
+/// Decide which representations a [`build_node`] walk would draw, and load them.
+///
+/// This mirrors the walk node by node — the same memo for shared subtrees,
+/// the same layer filter, the same level of detail rule — but instead of
+/// building the model it reads in the shape segments the walk wants to see.
+/// The `kept` counter here counts representations that carry vertices, where
+/// `build_node` counts the meshes it pushed: the same number, and the same
+/// signal a range span uses to learn whether its finest tier had geometry.
+///
+/// Everything the walk needs from a node is copied out before the graph is
+/// mutated, because loading appends to the very table the node lives beside.
+fn plan_walk(
+    graph: &mut SceneGraph,
+    pos: usize,
+    built: &mut Built,
+    lod: LodWalk,
+    filter: Option<&LayerFilter>,
+) {
+    if built.done.contains_key(&pos) {
+        return;
+    }
+    let Some(node) = graph.nodes.get(pos).map(|stored| &stored.node) else {
+        return;
+    };
+    let drawn = match (node, filter) {
+        (Node::Part(_), Some(filter)) => filter.keeps(&graph.layers_of(node)),
+        _ => true,
+    };
+    let loads: Vec<LateLoad> = node.late_loads().to_vec();
+    let span = matches!(node, Node::RangeLod(_));
+    let children: Vec<usize> = graph.children_of(node).into_iter().flatten().collect();
+    let target = graph.instance_target(node);
+    built.done.insert(pos, pos);
+    if drawn && (lod.keeps_geometry() || built.all_lods) {
+        built.kept += graph.load_geometry(&loads);
+    }
+    if !drawn {
+        return;
+    }
+    let mut walk = if span { LodWalk::FIRST } else { lod };
+    for child in children {
+        let before = built.kept;
+        plan_walk(graph, child, built, walk.for_child(), filter);
+        let class_name = graph
+            .nodes
+            .get(child)
+            .map_or("", |stored| stored.node.class_name());
+        walk.next_tier(class_name, built.kept > before);
+    }
+    if let Some(target) = target {
+        plan_walk(graph, target, built, walk.for_child(), filter);
+    }
 }
 
 /// The key/value metadata of a node, as `{"properties": {…}, "layers": […]}`.

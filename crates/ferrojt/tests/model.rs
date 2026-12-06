@@ -1082,3 +1082,99 @@ fn asking_for_a_filter_the_file_does_not_declare_fails() {
         );
     }
 }
+
+/// The same sample opened lazily: the scene graph is parsed, but every
+/// segment arrives on demand instead of up front.
+fn sample_lazy(name: &str) -> ferrojt::jt::JtFile {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("the workspace root")
+        .join("data")
+        .join("ExampleFiles")
+        .join(name);
+    ferrojt::jt::JtFile::open_lazy(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()))
+}
+
+/// The late loads a file has actually decoded.
+fn loaded_count(file: &ferrojt::jt::JtFile) -> usize {
+    file.lsg.as_ref().expect("a scene graph").loaded.len()
+}
+
+/// A lazily opened file builds the very same transfer model as an eager one
+/// once it has been prepared — and it decoded strictly fewer segments on the
+/// way there: the coarse tiers, the B-rep blocks and the PMI stay in the file.
+#[test]
+fn a_lazy_transfer_builds_the_same_model_from_fewer_segments() {
+    for (name, want) in EXPECTED {
+        let mut lazy = sample_lazy(name);
+        let eager = sample(name);
+        lazy.prepare_layers();
+        let filter = lazy
+            .layer_filter(None)
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        lazy.prepare_transfer(filter.as_ref(), false);
+        let model = lazy.to_model();
+        assert_eq!(model.meshes.len(), want.meshes, "{name}: meshes");
+        assert_eq!(
+            model.triangle_count(),
+            want.triangles,
+            "{name}: triangles"
+        );
+        assert!(
+            loaded_count(&lazy) < loaded_count(&eager),
+            "{name}: the lazy file decoded {} late loads, the eager one {}",
+            loaded_count(&lazy),
+            loaded_count(&eager)
+        );
+    }
+}
+
+/// The filter table of a lazily opened file arrives with `prepare_layers`;
+/// before that the file has no filters at all, because it has not read the
+/// key/value streams they live in.
+#[test]
+fn a_lazy_file_knows_its_filters_only_after_prepare_layers() {
+    let mut lazy = sample_lazy("example_block_jt9.5.jt");
+    assert_eq!(
+        lazy.default_layer_filter(),
+        None,
+        "the meta data streams are not read yet"
+    );
+    lazy.prepare_layers();
+    assert_eq!(lazy.default_layer_filter().as_deref(), Some("LAYCUR"));
+}
+
+/// Preparing every level of detail loads every tier, and the model then
+/// agrees with the eager one tier for tier.
+#[test]
+fn a_lazy_transfer_can_keep_every_level_of_detail() {
+    for (name, _) in EXPECTED {
+        let mut lazy = sample_lazy(name);
+        let eager = sample(name);
+        lazy.prepare_transfer(None, true);
+        let lazy_model = lazy.to_model_with_all_lods();
+        let eager_model = eager.to_model_with_all_lods();
+        assert_eq!(
+            lazy_model.meshes.len(),
+            eager_model.meshes.len(),
+            "{name}: meshes"
+        );
+        assert_eq!(
+            lazy_model.triangle_count(),
+            eager_model.triangle_count(),
+            "{name}: triangles"
+        );
+    }
+}
+
+/// A name on the preparation call is resolved like `layer_filter`: an
+/// undeclared one is refused with the list of the declared ones.
+#[test]
+fn preparing_an_unknown_filter_names_the_declared_ones() {
+    let mut lazy = sample_lazy("example_block_jt9.5.jt");
+    let error = lazy
+        .prepare_export(Some("NOPE"), false)
+        .expect_err("NOPE is not declared");
+    assert!(error.to_string().contains("ALL"), "{error}");
+}

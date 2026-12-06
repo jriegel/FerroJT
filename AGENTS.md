@@ -1365,6 +1365,35 @@ Upload with `python -m twine upload dist\*`.
   body by hand, the 64-bit vertex binding is **8** bytes (flag + `i32` + 3), not
   9, and a count-0 package decodes to `Payload::Null(vec![])` — test emptiness
   with `out_val_count()`, never `is_empty()`.
+- **Transfers load lazily (`jt::JtFile::open_lazy` + `prepare_transfer` /
+  `prepare_export`, `jt/model.rs`).** A JT→glTF/USD/model-path transfer only
+  needs the layer-filter meta streams and the geometry late loads (segment
+  kinds **6..=16**) of the tiers the export keeps; `open_lazy` parses header +
+  TOC + LSG and loads **no** late loads, and `prepare_transfer(filter,
+  all_lods)` walks `plan_walk` — which **mirrors `build_node` step for step**
+  (done-memo, layer gate on `Part`, `LodWalk` tier rules, empty-tier
+  fall-through) — pulling in exactly those segments plus every meta stream
+  (B-rep/PMI/wireframe/XT/ULP/STT/LWPA/MultiXT/AEC/STEP kinds are never
+  loaded). `to_model*` then returns the same model as an eager file from a
+  strictly smaller `SceneGraph::loaded` — pinned for all six samples by
+  `a_lazy_transfer_builds_the_same_model_from_fewer_segments` (counts equal
+  AND `loaded.len()` strictly fewer on **every** sample). Order matters: a
+  filter name cannot resolve before `prepare_layers()` read the
+  `LAYERFILTERnnn::` streams (`default_layer_filter()` is `None` and
+  `layer_filter(Some(..))` errors "this file declares no layer filters"
+  before that), so `prepare_export` self-calls it and `cli.rs::jt_model`
+  calls it before resolving the file default. **`to_model*` on an
+  unprepared lazy file silently drops the geometry it never loaded** — no
+  error. Who goes lazy: `ferrojt-cli convert`, and Python `ferrojt.open` /
+  `read` / `read_mesh` (module functions). Who stays EAGER on purpose:
+  `write`, `jt2jt`, `info`, `dump`, `inspect`, `ls`, the viewer, the pyclass
+  `ferrojt.JtFile` (its `&self` methods hand out lsg/rewrite data and need
+  every segment; that is why `lib.rs` keeps eager `build_model` **and**
+  `build_model_prepared`) — and the whole writer path. Measured on the
+  103 MB NX assembly `fmsr_e1e57970…`: eager `open()` 13.2 s, lazy default
+  transfer 11.1 s, lazy transfer narrowed to `OUTPUT_LINKED_GEOMETRY`
+  (202 228 tris) **0.9 s** — the cost follows what the filter keeps; most of
+  the rest is decoding the surviving LOD0.
 - **`jt2jt` is the slimming rewrite** (CLI `jt2jt`, `JtFile.jt2jt`, `cli.rs::jt2jt`):
   a `write` with three extra defaults — the **viewer default filter** of the file
   (`file.default_layer_filter()`: `ACTIVELAYERFILTER::`, else `NX_ReferenceSet::`,

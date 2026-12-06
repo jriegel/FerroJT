@@ -12,8 +12,36 @@
 | `jt::open(path) -> Result<Model>` | Parses the file and converts the JT native view into a populated `Model`. |
 | `jt::read_header(path) -> Result<FileHeader>` | Parses only the header banner (version, byte order, TOC offset, LSG GUID) for `ferrojt info`. |
 | `jt::JtFile::open(path)` | The JT native view: header, TOC table and the decoded logical scene graph. This is what `ferrojt dump` and `ferrojt.JtFile` use. |
+| `jt::JtFile::open_lazy(path)` | The same native view **without** any late load; see "Lazy transfer loading" below. |
 | `jt::dump(file, config, indent) -> Result<String>` | The JSON layout the JT tooling writes; see [dump.md](dump.md). |
 | `ferrojt.JtFile.lsg` | The same native view as python objects — `JtLsg`, `JtNode`, `JtMesh`, `JtArray`; see "The file view" below. |
+
+## Lazy transfer loading
+
+A transfer task (JT → glTF/USD/JT-model path) shows the finest tier under the
+file's default layer filter — it never needs the B-rep, PMI, wireframe or the
+coarse LOD tiers. `JtFile::open_lazy` parses header, TOC and LSG but loads no
+late-load target; `prepare_transfer(layer_filter, all_lods)` then loads only
+the meta data streams (so the layer filters are known) and only the geometry
+segments (segment kinds 6..=16) that the transfer will actually build. The
+planning walk in `model.rs::plan_walk` mirrors `build_node` step for step —
+same instance memo, same layer gate on `Part` nodes, same tier rules of
+`LodWalk` — so `to_model*` afterwards returns exactly the model an eagerly
+loaded file produces, from a strictly smaller `SceneGraph::loaded` table
+(pinned for all six reference samples in `tests/model.rs`).
+
+* A filter name can only be resolved after `prepare_layers()` has read the
+  `LAYERFILTERnnn::` streams; `prepare_export(name, all_lods)` does that
+  itself, and `default_layer_filter()` answers `None` before it.
+* Calling `to_model*` on an unprepared lazy file silently drops the geometry
+  that was never loaded — prepare first, or use `JtFile::open`.
+* Anything that must see every segment stays eager: `ferrojt write`, `jt2jt`,
+  `info`, `dump`, `inspect`, the viewer, the Python `JtFile` pyclass, and the
+  whole writer path. `ferrojt convert` and the Python `ferrojt.open`,
+  `ferrojt.read` and `ferrojt.read_mesh` go through the lazy path.
+* Measured on a 103 MB NX assembly: eager `open()` 13.2 s, lazy default
+  transfer 11.1 s, lazy transfer narrowed to one layer filter **0.9 s** —
+  the cost follows what the filter keeps.
 
 Submodules:
 

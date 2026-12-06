@@ -415,8 +415,17 @@ pub fn convert(args: &ConvertArgs) -> Result<()> {
     // deciding is reported below.
     let mut applied_filter: Option<String> = None;
     let model = if Format::detect(&args.input) == Format::Jt {
-        let file = jt_file(&args.input)?;
-        let (model, applied) = jt_model(&file, args.layer_filter.as_deref(), args.no_layer_filter)?;
+        // A transfer only draws the finest tier of the parts the filter keeps,
+        // so read the file lazily and let `jt_model` pull in just those
+        // segments instead of parsing every coarse tier, B-rep and PMI block.
+        let mut file = ferrojt::jt::JtFile::open_lazy(&args.input)
+            .map_err(|err| map_error(&args.input, err))
+            .with_context(|| format!("loading {}", args.input.display()))?;
+        let (model, applied) = jt_model(
+            &mut file,
+            args.layer_filter.as_deref(),
+            args.no_layer_filter,
+        )?;
         applied_filter = applied;
         model
     } else {
@@ -487,20 +496,31 @@ pub fn convert(args: &ConvertArgs) -> Result<()> {
 /// the JT viewers of the CAD world land on, so a conversion without arguments
 /// exports what those viewers show. A file that declares no filter at all keeps
 /// every part, and so does `no_filter`.
+///
+/// The call also prepares a lazily opened file: it reads the key/value streams
+/// the filter table lives in, then the representations the walk below draws.
+/// An eagerly opened file changes nothing here, so the same code serves both.
 fn jt_model(
-    file: &ferrojt::jt::JtFile,
+    file: &mut ferrojt::jt::JtFile,
     name: Option<&str>,
     no_filter: bool,
 ) -> ferrojt::Result<(Model, Option<String>)> {
     if no_filter {
+        file.prepare_transfer(None, false);
         return Ok((file.to_model_unfiltered(), None));
     }
+    // The name of the filter a file defaults to sits in its key/value streams,
+    // which a lazily opened file has not read yet.
+    file.prepare_layers();
     let Some(name) = name
         .map(str::to_owned)
         .or_else(|| file.default_layer_filter())
     else {
+        file.prepare_transfer(None, false);
         return Ok((file.to_model(), None));
     };
+    let filter = file.layer_filter(Some(&name))?;
+    file.prepare_transfer(filter.as_ref(), false);
     Ok((file.to_model_with_filter(&name)?, Some(name)))
 }
 
@@ -974,8 +994,8 @@ mod tests {
         // The NX sample declares LAYCUR (LAYERFILTER000, its current layer)
         // and ALL (LAYERFILTER001), and leaves ACTIVELAYERFILTER:: empty, so
         // the first declared filter — LAYCUR — decides.
-        let block = sample(&root, "example_block_jt9.5.jt");
-        let (model, applied) = jt_model(&block, None, false).expect("the default resolves");
+        let mut block = sample(&root, "example_block_jt9.5.jt");
+        let (model, applied) = jt_model(&mut block, None, false).expect("the default resolves");
         assert_eq!(applied.as_deref(), Some("LAYCUR"));
         assert_eq!(
             model.meshes.len(),
@@ -984,18 +1004,18 @@ mod tests {
         );
 
         // A name on the command line wins, and an undeclared name is refused.
-        let (_, applied) = jt_model(&block, Some("LAYCUR"), false).expect("LAYCUR is declared");
+        let (_, applied) = jt_model(&mut block, Some("LAYCUR"), false).expect("LAYCUR is declared");
         assert_eq!(applied.as_deref(), Some("LAYCUR"));
-        let error = jt_model(&block, Some("NOPE"), false).expect_err("NOPE is not declared");
+        let error = jt_model(&mut block, Some("NOPE"), false).expect_err("NOPE is not declared");
         assert!(error.to_string().contains("ALL"), "{error}");
 
-        let (_, applied) = jt_model(&block, None, true).expect("unfiltered");
+        let (_, applied) = jt_model(&mut block, None, true).expect("unfiltered");
         assert_eq!(applied, None, "--no-layer-filter applies nothing");
 
         // A file without any filter declaration keeps everything and reports
         // nothing.
-        let plain = sample(&root, "example_block_jt8.1.jt");
-        let (model, applied) = jt_model(&plain, None, false).expect("the default resolves");
+        let mut plain = sample(&root, "example_block_jt8.1.jt");
+        let (model, applied) = jt_model(&mut plain, None, false).expect("the default resolves");
         assert_eq!(applied, None);
         assert_eq!(model.meshes.len(), 1);
     }

@@ -78,8 +78,12 @@ fn open(
         }
         ferrojt::open_format(format, path).map_err(py_err)?
     } else {
-        let file = ferrojt::jt::JtFile::open(path).map_err(py_err)?;
-        build_model(&file, layer_filter, all_layers)?
+        // A transfer needs only the representations the default layer filter
+        // and the finest LOD tier draw, so parse the file lazily and let
+        // `build_model_prepared` pull in exactly the segments the walk below
+        // reaches.
+        let mut file = ferrojt::jt::JtFile::open_lazy(path).map_err(py_err)?;
+        build_model_prepared(&mut file, layer_filter, all_layers)?
     };
     Ok(Model {
         inner: if flatten { inner.flattened() } else { inner },
@@ -778,6 +782,28 @@ fn build_model(
         (None, true) => Ok(file.to_model_unfiltered()),
         (None, false) => Ok(file.to_model()),
     }
+}
+
+/// [`build_model`] on a file that may have been opened lazily: read the
+/// key/value streams holding the filter table, then exactly the
+/// representations this model draws. An eagerly opened file loads nothing
+/// in the preparation and behaves exactly like [`build_model`] alone.
+fn build_model_prepared(
+    file: &mut ferrojt::jt::JtFile,
+    layer_filter: Option<&str>,
+    all_layers: bool,
+) -> PyResult<ferrojt::Model> {
+    if layer_filter.is_some() && all_layers {
+        return Err(PyValueError::new_err(
+            "layer_filter and all_layers cannot be combined",
+        ));
+    }
+    if all_layers {
+        file.prepare_transfer(None, true);
+    } else {
+        file.prepare_export(layer_filter, false).map_err(py_err)?;
+    }
+    build_model(file, layer_filter, all_layers)
 }
 
 /// FerroJT: read OpenJT and glTF files and convert them to JT / glTF / USD.
