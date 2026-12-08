@@ -14,7 +14,8 @@ use serde_json::json;
 
 use crate::error::{Error, Result};
 use crate::jt::dump::{
-    LayerInfo, handle_late_loads_meta, key_value_pairs, scan_for_layer, scan_for_layer_filter,
+    DEFAULT_PREFERRED_FILTERS, LayerInfo, handle_late_loads_meta, key_value_pairs, scan_for_layer,
+    scan_for_layer_filter,
 };
 use crate::jt::guid::Guid;
 use crate::jt::object::{
@@ -572,9 +573,10 @@ impl JtFile {
     /// The filter a viewer opens this file with, by name.
     ///
     /// This is [`LayerInfo::default_filter`] of the graph: the filter named by
-    /// `ACTIVELAYERFILTER::` when the file declares it, else the filter named
-    /// by the `NX_ReferenceSet::` key of an NX export, and otherwise the first
-    /// declared filter. `None` when the file declares no filter at all.
+    /// `ACTIVELAYERFILTER::` when the file declares it, else the first filter
+    /// from the preference list of [`DEFAULT_PREFERRED_FILTERS`] the file
+    /// declares, and otherwise the first declared filter. `None` when the file
+    /// declares no filter at all.
     ///
     /// Note that this is not the filter [`JtFile::to_model`] applies — an export
     /// filters nothing when no active filter is named, see
@@ -582,10 +584,18 @@ impl JtFile {
     /// one so that they show what the JT viewers of the CAD world show.
     #[must_use]
     pub fn default_layer_filter(&self) -> Option<String> {
+        self.default_layer_filter_with(DEFAULT_PREFERRED_FILTERS)
+    }
+
+    /// The filter a viewer opens this file with, preferring `preferred` in
+    /// place of the built-in list of [`DEFAULT_PREFERRED_FILTERS`]; see
+    /// [`JtFile::default_layer_filter`] for the rule.
+    #[must_use]
+    pub fn default_layer_filter_with(&self, preferred: &[&str]) -> Option<String> {
         self.lsg
             .as_ref()
             .and_then(|graph| graph.layer_info())
-            .and_then(|info| info.default_filter().map(str::to_owned))
+            .and_then(|info| info.default_filter_with(preferred).map(str::to_owned))
     }
 
     /// The filter an export uses, `None` when nothing is to be filtered.
@@ -1895,21 +1905,33 @@ mod tests {
         );
     }
 
-    /// An NX export declares its filters, leaves `ACTIVELAYERFILTER::` empty and
-    /// names the one to show in `NX_ReferenceSet::`. The viewer default follows
-    /// that name even though another filter is declared first, while the export
-    /// default stays unfiltered as always.
+    /// A CAD export declares its filters, leaves `ACTIVELAYERFILTER::` empty and
+    /// names no preferred filter — the viewer default follows the preference
+    /// list and picks the declared `FINAL_PART` even though another filter is
+    /// declared first, while the export default stays unfiltered as always.
     #[test]
-    fn the_nx_reference_set_is_the_viewer_default() {
-        const NX: &[u8] = b"LAYERFILTER000::\x00ALL=1,2,256\x00LAYERFILTER001::\x00LAYCUR=20\
-                            \x00NX_ReferenceSet::\x00LAYCUR\x00ACTIVELAYERFILTER::\x00\x00";
+    fn a_preferred_filter_is_the_viewer_default() {
+        const PREFERRED: &[u8] = b"LAYERFILTER000::\x00CUTTING_GEO=1,2,256\x00\
+                                    LAYERFILTER001::\x00FINAL_PART=20\x00\
+                                    ACTIVELAYERFILTER::\x00\x00";
 
-        let file = fixture(Some(NX), Some(TAG));
-        assert_eq!(file.default_layer_filter().as_deref(), Some("LAYCUR"));
+        let file = fixture(Some(PREFERRED), Some(TAG));
+        assert_eq!(file.default_layer_filter().as_deref(), Some("FINAL_PART"));
         assert_eq!(
             file.layer_filter(None).expect("the fixture resolves"),
             None,
-            "the reference set is a display hint, it never filters an export"
+            "the preference list is a display rule, it never filters an export"
+        );
+
+        // The caller can replace the built-in list.
+        assert_eq!(
+            file.default_layer_filter_with(&["CUTTING_GEO"]).as_deref(),
+            Some("CUTTING_GEO")
+        );
+        assert_eq!(
+            file.default_layer_filter_with(&[]).as_deref(),
+            Some("CUTTING_GEO"),
+            "an empty list keeps the declaration order"
         );
     }
 

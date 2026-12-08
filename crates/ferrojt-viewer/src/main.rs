@@ -31,7 +31,7 @@ use egui::{
     Sense, Stroke, vec2,
 };
 use ferrojt::Model;
-use ferrojt::jt::{JtFile, LayerInfo};
+use ferrojt::jt::{DEFAULT_PREFERRED_FILTERS, JtFile, LayerInfo};
 use kiss3d::camera::{Camera3d, OrbitCamera3d};
 use kiss3d::color::Color;
 use kiss3d::event::{Action as EventAction, Key, MouseButton, WindowEvent};
@@ -199,6 +199,9 @@ struct App {
     /// Height of the detail pane at the foot of the outliner, in points. The
     /// user drags the divider between it and the tree to change it.
     details_height: f32,
+    /// The preferred layer filter names tried when a file declares no active
+    /// filter, in order: `--prefer-layer-filter`, or the built-in list.
+    preferred_filters: Vec<String>,
     /// Frame rate of the render loop, shown in the toolbar.
     fps: FpsMeter,
     /// Aspect ratio of the 3D viewport, kept up to date each frame.
@@ -224,6 +227,10 @@ impl Default for App {
             show_lod: false,
             tree_width: tree::DEFAULT_WIDTH,
             details_height: details::DEFAULT_HEIGHT,
+            preferred_filters: DEFAULT_PREFERRED_FILTERS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
             fps: FpsMeter::default(),
             viewport: Viewport {
                 left: tree::DEFAULT_WIDTH,
@@ -356,10 +363,11 @@ impl App {
         self.show_lod = !self.viewer.lod_groups().is_empty();
         // The classic viewer's filter combo: the filter named by
         // `ACTIVELAYERFILTER::` if the file declares one, otherwise the first
-        // declared filter — JT2Go shows only the FINAL PART of a Teamcenter
-        // export for exactly that reason. A file without filters shows all.
+        // name of the preferred list it declares, otherwise the first declared
+        // filter — JT2Go shows only the FINAL PART of a Teamcenter export for
+        // exactly that reason. A file without filters shows all.
         self.layer_info = layer_info;
-        let (entries, index) = layer_choices(self.layer_info.as_ref());
+        let (entries, index) = layer_choices(self.layer_info.as_ref(), &self.preferred_filters);
         self.layer_entries = entries;
         self.layer_index = index;
         self.apply_layer_filter();
@@ -433,20 +441,23 @@ const ALL_LAYERS: &str = "All layers";
 /// the order the file keeps them (sorted, like the reference tooling). The
 /// selected entry is `LayerInfo::default_filter`, the filter a viewer opens the
 /// file with: the one named by `ACTIVELAYERFILTER::` when that name is
-/// declared, and otherwise the first **declared** filter — the
-/// `LAYERFILTERnnn::` with the lowest number. The classic JT viewer combo box
-/// does `findText(active)` and stays at index 0 when the file names no active
-/// filter, which is why JT2Go opens a Teamcenter export showing only its
-/// FINAL PART. A file that declares no filters gets no combo at all
-/// (empty entries) and everything stays visible.
-fn layer_choices(info: Option<&LayerInfo>) -> (Vec<String>, usize) {
+/// declared, otherwise the first name of the preferred list
+/// (`DEFAULT_PREFERRED_FILTERS`, by default `FINAL_PART`) that the file
+/// declares, and otherwise the first **declared** filter — the
+/// `LAYERFILTERnnn::` with the lowest number. That is how a viewer without a
+/// stated default still opens a Teamcenter or NX export on its FINAL PART;
+/// when nothing matches, the combo box falls back to index 0. A file that
+/// declares no filters gets no combo at all (empty entries) and everything
+/// stays visible.
+fn layer_choices(info: Option<&LayerInfo>, preferred: &[String]) -> (Vec<String>, usize) {
     let Some(info) = info.filter(|info| !info.filters.is_empty()) else {
         return (Vec::new(), 0);
     };
     let mut entries = vec![ALL_LAYERS.to_string()];
     entries.extend(info.filters.keys().cloned());
+    let names: Vec<&str> = preferred.iter().map(|name| name.as_str()).collect();
     let selected = info
-        .default_filter()
+        .default_filter_with(&names)
         .and_then(|name| entries.iter().position(|entry| entry == name))
         .unwrap_or(1);
     (entries, selected)
@@ -660,6 +671,9 @@ async fn main() {
         viewport: Viewport::of(&window, tree::DEFAULT_WIDTH),
         ..App::default()
     };
+    if !options.prefer_layer_filter.is_empty() {
+        app.preferred_filters = options.prefer_layer_filter.clone();
+    }
     if let Some(path) = &options.path {
         app.load(path, &mut camera);
         if let Some(pose) = options.camera {
@@ -1113,14 +1127,17 @@ mod tests {
 
     /// The combo lists `All layers` plus every declared filter in the sorted
     /// order the file keeps, and opens on the active filter when the file names
-    /// one — otherwise on the first declared filter, which is what the JT
-    /// viewer combo does and why JT2Go shows only FINAL PART of a Teamcenter
-    /// export. A file with no filters gets no combo.
+    /// one — otherwise on the first name of the preferred list the file
+    /// declares, and failing that on the first declared filter. That is what
+    /// makes a Teamcenter or NX export open on its FINAL PART. A file with no
+    /// filters gets no combo.
     #[test]
     fn the_combo_defaults_to_the_active_filter_or_the_first_one() {
         use ferrojt::jt::LayerInfo;
         use std::collections::BTreeMap;
 
+        // The viewer's own preference list; the built-in default is FINAL_PART.
+        let preferred: Vec<String> = vec!["FINAL_PART".to_string()];
         let filters: BTreeMap<String, Vec<u32>> = [
             ("DAI", vec![1u32]),
             ("FINAL PART", vec![1, 2]),
@@ -1137,9 +1154,8 @@ mod tests {
                 "DAI".to_string(),
                 "OUT".to_string(),
             ],
-            reference_set: String::new(),
         };
-        let (entries, index) = layer_choices(Some(&info));
+        let (entries, index) = layer_choices(Some(&info), &preferred);
         assert_eq!(entries, ["All layers", "DAI", "FINAL PART", "OUT"]);
         assert_eq!(index, 2, "no active filter: the first declared one");
 
@@ -1147,44 +1163,65 @@ mod tests {
             active: "FINAL PART".to_string(),
             filters: filters.clone(),
             declaration: Vec::new(),
-            reference_set: String::new(),
         };
-        assert_eq!(layer_choices(Some(&info)).1, 2, "the named filter");
+        assert_eq!(
+            layer_choices(Some(&info), &preferred).1,
+            2,
+            "the named filter"
+        );
 
         let info = LayerInfo {
             active: "GONE".to_string(),
             filters: filters.clone(),
             declaration: vec!["OUT".to_string()],
-            reference_set: String::new(),
         };
         assert_eq!(
-            layer_choices(Some(&info)).1,
+            layer_choices(Some(&info), &preferred).1,
             3,
             "unknown name: the first declared"
         );
 
-        // An NX export names the combo entry through its reference set.
+        // An entry of the preferred list wins over the declaration order: an
+        // export declares FINAL_PART somewhere among a dozen filters and the
+        // viewer opens it there, not on slot 000. The first fixture's
+        // "FINAL PART" (with a space) is deliberately NOT one of them.
+        assert_eq!(
+            layer_choices(Some(&info), &preferred).1,
+            3,
+            "still the first declared: FINAL PART is not among them"
+        );
         let info = LayerInfo {
-            reference_set: "DAI".to_string(),
-            ..info.clone()
+            active: String::new(),
+            filters: [
+                ("CUTTING_GEO", vec![1u32]),
+                ("FINAL_PART", vec![2u32]),
+                ("DAI_MASS_PROPERTIES", vec![3u32]),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+            declaration: vec![
+                "DAI_MASS_PROPERTIES".to_string(),
+                "CUTTING_GEO".to_string(),
+                "FINAL_PART".to_string(),
+            ],
         };
         assert_eq!(
-            layer_choices(Some(&info)).1,
-            1,
-            "no active filter, but a reference set"
+            layer_choices(Some(&info), &preferred).1,
+            3,
+            "FINAL_PART outranks the first declared filter"
         );
 
         let info = LayerInfo {
             active: String::new(),
             filters: BTreeMap::new(),
             declaration: Vec::new(),
-            reference_set: String::new(),
         };
         assert!(
-            layer_choices(Some(&info)).0.is_empty(),
+            layer_choices(Some(&info), &preferred).0.is_empty(),
             "no filters, no combo"
         );
-        assert!(layer_choices(None).0.is_empty());
+        assert!(layer_choices(None, &preferred).0.is_empty());
     }
 
     /// The `--layer-filter` name of the command line addresses a combo entry, so

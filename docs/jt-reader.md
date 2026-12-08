@@ -257,10 +257,11 @@ scanning, and FerroJT mirrors the result:
   an `Error::Invalid` that lists the available filters.
 * `JtFile::default_layer_filter()` answers a different question — *which filter is
   the viewer showing?* It is `LayerInfo::default_filter()`: the active name when it
-  is declared, else the filter named by the `NX_ReferenceSet::` key — an NX export
-  fills that with the reference set to display (for example
-  `NX_ReferenceSet:: = DAI_MASS_PROPERTIES` while `LAYERFILTER000` is
-  `CUTTING_GEO (BESCHNITTGEO)`) — and otherwise the **first declared** filter, the
+  is declared, else the first name of the **preferred filter list** that the file
+  also declares — the built-in list is `DEFAULT_PREFERRED_FILTERS =
+  ["FINAL_PART"]`, and `default_layer_filter_with(preferred)` (or
+  `--prefer-layer-filter` on the CLIs) overrides it — and otherwise the
+  **first declared** filter, the
   `LAYERFILTERnnn::` with
   the lowest number (the order a CAD system wrote them, kept in
   `LayerInfo::declaration` — not the sorted key order: exports put what the viewer

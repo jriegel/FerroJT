@@ -22,6 +22,10 @@ pub struct Options {
     pub layer_filter: Option<String>,
     /// `--all-layers` was asked for: every layer stays visible.
     pub all_layers: bool,
+    /// `--prefer-layer-filter NAME`, repeatable: the names to open a file with
+    /// when it declares no active filter, in preference order. Empty keeps the
+    /// built-in list (`FINAL_PART`).
+    pub prefer_layer_filter: Vec<String>,
     /// `--help` was asked for.
     pub help: bool,
 }
@@ -44,6 +48,10 @@ Options:
          The list above the outliner shows the same entries.
   -A, --all-layers
          open FILE with every layer visible, whatever the file declares.
+  -P, --prefer-layer-filter NAME
+         when the file names no active filter, open it with the first NAME the
+         file declares; repeat the flag to list several, first wins. The
+         built-in list is FINAL_PART. Ignored with -A or -l.
   -h, --help
          print this text
 
@@ -80,6 +88,19 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
                     }
                 };
                 out.layer_filter = Some(value);
+            }
+            "-P" | "--prefer-layer-filter" => {
+                let value = match inline {
+                    Some(value) => value.to_string(),
+                    None => {
+                        let Some(value) = args.get(index) else {
+                            return Err("--prefer-layer-filter needs a value".to_string());
+                        };
+                        index += 1;
+                        value.clone()
+                    }
+                };
+                out.prefer_layer_filter.push(value);
             }
             "-c" | "--camera" => {
                 let value = match inline {
@@ -207,5 +228,23 @@ mod tests {
         let error =
             parse(&args(&["m.jt", "--all-layers", "--layer-filter", "ALL"])).expect_err("bad");
         assert!(error.contains("contradict each other"), "{error}");
+    }
+
+    #[test]
+    fn the_preference_list_is_repeatable() {
+        let out = parse(&args(&[
+            "m.jt",
+            "--prefer-layer-filter",
+            "FINAL_PART",
+            "-P",
+            "ASSEMBLY",
+            "--prefer-layer-filter=DAI",
+        ]))
+        .expect("parsed");
+        assert_eq!(out.prefer_layer_filter, ["FINAL_PART", "ASSEMBLY", "DAI"]);
+        assert_eq!(
+            parse(&args(&["m.jt", "--prefer-layer-filter"])).expect_err("bad"),
+            "--prefer-layer-filter needs a value"
+        );
     }
 }

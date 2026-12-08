@@ -129,10 +129,11 @@ choices together do the shrinking, and all three are on by default:
 
 * **Only LOD 0** — `all_lods` stays off, so every coarse tier is gone.
 * **The filter of the file** — like `write`, the command applies
-  `JtFile::default_layer_filter()` (active filter, else the NX reference set
-  property, else the first declared filter), so the parts a JT viewer hides
-  never reach the output. `--layer-filter NAME` overrides, `--all-layers`
-  opts out.
+  `JtFile::default_layer_filter()` (active filter, else the first name of the
+  preferred list — built-in `["FINAL_PART"]`, repeatable
+  `--prefer-layer-filter NAME` overrides it — else the first declared filter),
+  so the parts a JT viewer hides never reach the output. `--layer-filter NAME`
+  overrides, `--all-layers` opts out.
 * **`drop_unreferenced_segments`** — a plain rewrite copies every non-LSG
   segment byte for byte. A slim write instead drops the data segments no
   surviving node references any more: the `XT B-Rep`, `MultiXT B-Rep`, `STT`
@@ -155,8 +156,8 @@ One consequence of the filter is worth stating when the strict JT2Go oracle
 judges a slim file: **JT2Go applies its own visibility rule on top.** On that
 NX file it draws exactly 205 369 ink pixels whether the file holds all eleven
 part chains or only the `FINAL_PART` chain — every other chain contributes
-zero pixels — while our library default (the file's `NX_ReferenceSet::`,
-`DAI_MASS_PROPERTIES`) keeps a chain JT2Go hides, so a default slim of that
+zero pixels — while our library default (the preferred `FINAL_PART` list, then
+the first declared filter) keeps a chain JT2Go hides, so a default slim of that
 file measures the 352-pixel trihedron alone. That blank is *correct* for the
 filter we applied, not a writer defect; a render test therefore filters to a
 visible chain (`--layer-filter FINAL_PART`) and still requires the geometry.

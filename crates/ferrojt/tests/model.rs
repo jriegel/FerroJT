@@ -1116,11 +1116,7 @@ fn a_lazy_transfer_builds_the_same_model_from_fewer_segments() {
         lazy.prepare_transfer(filter.as_ref(), false);
         let model = lazy.to_model();
         assert_eq!(model.meshes.len(), want.meshes, "{name}: meshes");
-        assert_eq!(
-            model.triangle_count(),
-            want.triangles,
-            "{name}: triangles"
-        );
+        assert_eq!(model.triangle_count(), want.triangles, "{name}: triangles");
         assert!(
             loaded_count(&lazy) < loaded_count(&eager),
             "{name}: the lazy file decoded {} late loads, the eager one {}",

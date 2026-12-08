@@ -58,10 +58,10 @@ pub use decode::{
     UnifiedMesh, UniformQuantizer, Unpack, VertexData,
 };
 pub use dump::{
-    DUMP_ALL, DUMP_LOD0, DUMP_MESH, DUMP_TOC, LayerInfo, dump, format_g, handle_all_children_json,
-    handle_attributes_json, handle_late_loads_meta, key_value_pairs, recurse_down_the_tree,
-    scan_for_layer, scan_for_layer_filter, write_key_value_stream, write_meshes_without_lsg,
-    write_model,
+    DEFAULT_PREFERRED_FILTERS, DUMP_ALL, DUMP_LOD0, DUMP_MESH, DUMP_TOC, LayerInfo, dump, format_g,
+    handle_all_children_json, handle_attributes_json, handle_late_loads_meta, key_value_pairs,
+    recurse_down_the_tree, scan_for_layer, scan_for_layer_filter, write_key_value_stream,
+    write_meshes_without_lsg, write_model,
 };
 pub use from_model::{model_to_bytes, model_to_file};
 pub use guid::Guid;

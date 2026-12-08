@@ -110,11 +110,12 @@ pub struct ConvertArgs {
     #[arg(long, value_name = "VERSION", value_parser = parse_jt_version)]
     pub jt_version: Option<JtVersion>,
 
-    /// Named layer filter to apply. Without this the filter of the file is used:
-    /// the one it declares as active, or its first declared filter when the file
-    /// leaves that unset — the state a JT viewer opens the file with. A file
-    /// that declares no filter exports every part, as does `--no-layer-filter`.
-    /// Only a JT input declares layer filters.
+    /// Named layer filter to apply. Without this the filter of the file is
+    /// used: the one it declares as active, else the first of the preferred
+    /// filter names the file declares (`--prefer-layer-filter`, by default
+    /// `FINAL_PART`), else its first declared filter — the state a JT viewer
+    /// opens the file with. A file that declares no filter exports every part,
+    /// as does `--no-layer-filter`. Only a JT input declares layer filters.
     #[arg(long, value_name = "NAME", conflicts_with = "no_layer_filter")]
     pub layer_filter: Option<String>,
 
@@ -122,6 +123,13 @@ pub struct ConvertArgs {
     /// input declares layer filters.
     #[arg(long)]
     pub no_layer_filter: bool,
+
+    /// Replace the preferred layer filter list used when the file declares no
+    /// active filter: the first name given that the file declares becomes its
+    /// default filter. Repeatable, first hit wins; the built-in list holds
+    /// `FINAL_PART`.
+    #[arg(long, value_name = "NAME")]
+    pub prefer_layer_filter: Vec<String>,
 
     /// Merge everything into one mesh: the transforms of the scene graph are
     /// baked into the coordinates and an instanced part is duplicated at every
@@ -160,15 +168,24 @@ pub struct WriteArgs {
     #[arg(long)]
     pub all_lods: bool,
 
-    /// Named layer filter to apply. Without this the filter of the file is used:
-    /// the one it declares as active, or its first declared filter when the file
-    /// leaves that unset, which is what `convert` does as well.
+    /// Named layer filter to apply. Without this the filter of the file is
+    /// used: the one it declares as active, else the first of the preferred
+    /// filter names the file declares (`--prefer-layer-filter`, by default
+    /// `FINAL_PART`), else its first declared filter — which is what `convert`
+    /// does as well.
     #[arg(long, value_name = "NAME", conflicts_with = "no_layer_filter")]
     pub layer_filter: Option<String>,
 
     /// Write every part and ignore the layer filters of the file.
     #[arg(long)]
     pub no_layer_filter: bool,
+
+    /// Replace the preferred layer filter list used when the file declares no
+    /// active filter: the first name given that the file declares becomes its
+    /// default filter. Repeatable, first hit wins; the built-in list holds
+    /// `FINAL_PART`.
+    #[arg(long, value_name = "NAME")]
+    pub prefer_layer_filter: Vec<String>,
 
     /// DEFLATE the rebuilt scene graph. On by default — a consumer that is
     /// strict about the specification refuses a scene graph stored raw — and
@@ -210,10 +227,11 @@ pub struct Jt2JtArgs {
     pub output: Option<PathBuf>,
 
     /// Named layer filter to apply. Without this the filter of the file is
-    /// used: the one it declares as active, the name of its NX reference set
-    /// when it has one, or its first declared filter — the state a JT viewer
-    /// shows. This is the command's whole point: everything the filter hides is
-    /// dropped from the output.
+    /// used: the one it declares as active, else the first of the preferred
+    /// filter names the file declares (`--prefer-layer-filter`, by default
+    /// `FINAL_PART`), else its first declared filter — the state a JT viewer
+    /// shows. This is the command's whole point: everything the filter hides
+    /// is dropped from the output.
     #[arg(long, value_name = "NAME", conflicts_with = "all_layers")]
     pub layer_filter: Option<String>,
 
@@ -221,6 +239,13 @@ pub struct Jt2JtArgs {
     /// then only pruned of its coarse levels of detail.
     #[arg(long)]
     pub all_layers: bool,
+
+    /// Replace the preferred layer filter list used when the file declares no
+    /// active filter: the first name given that the file declares becomes its
+    /// default filter. Repeatable, first hit wins; the built-in list holds
+    /// `FINAL_PART`.
+    #[arg(long, value_name = "NAME")]
+    pub prefer_layer_filter: Vec<String>,
 
     /// Keep every level of detail instead of only LOD 0. Turns off the second
     /// half of what this command shrinks; it exists to compare the result.
@@ -425,6 +450,7 @@ pub fn convert(args: &ConvertArgs) -> Result<()> {
             &mut file,
             args.layer_filter.as_deref(),
             args.no_layer_filter,
+            &args.prefer_layer_filter,
         )?;
         applied_filter = applied;
         model
@@ -492,10 +518,11 @@ pub fn convert(args: &ConvertArgs) -> Result<()> {
 ///
 /// An explicit `name` wins. Without one the filter is the one an interactive
 /// viewer opens the file with: the filter named by `ACTIVELAYERFILTER::` when
-/// the file declares it, and otherwise its first declared filter — the state
-/// the JT viewers of the CAD world land on, so a conversion without arguments
-/// exports what those viewers show. A file that declares no filter at all keeps
-/// every part, and so does `no_filter`.
+/// the file declares it, else the first of `preferred` that the file declares
+/// (the built-in preference list when the flag was not given), else its first
+/// declared filter — the state the JT viewers of the CAD world land on, so a
+/// conversion without arguments exports what those viewers show. A file that
+/// declares no filter at all keeps every part, and so does `no_filter`.
 ///
 /// The call also prepares a lazily opened file: it reads the key/value streams
 /// the filter table lives in, then the representations the walk below draws.
@@ -504,6 +531,7 @@ fn jt_model(
     file: &mut ferrojt::jt::JtFile,
     name: Option<&str>,
     no_filter: bool,
+    preferred: &[String],
 ) -> ferrojt::Result<(Model, Option<String>)> {
     if no_filter {
         file.prepare_transfer(None, false);
@@ -514,7 +542,7 @@ fn jt_model(
     file.prepare_layers();
     let Some(name) = name
         .map(str::to_owned)
-        .or_else(|| file.default_layer_filter())
+        .or_else(|| default_filter_of(file, preferred))
     else {
         file.prepare_transfer(None, false);
         return Ok((file.to_model(), None));
@@ -522,6 +550,17 @@ fn jt_model(
     let filter = file.layer_filter(Some(&name))?;
     file.prepare_transfer(filter.as_ref(), false);
     Ok((file.to_model_with_filter(&name)?, Some(name)))
+}
+
+/// The default layer filter of a file under the preference list of a command:
+/// the list it was given, or the built-in one when the flag was not.
+fn default_filter_of(file: &ferrojt::jt::JtFile, preferred: &[String]) -> Option<String> {
+    if preferred.is_empty() {
+        file.default_layer_filter()
+    } else {
+        let names: Vec<&str> = preferred.iter().map(String::as_str).collect();
+        file.default_layer_filter_with(&names)
+    }
 }
 
 /// The revision a written JT file ended up at.
@@ -547,7 +586,7 @@ pub fn write(args: &WriteArgs) -> Result<()> {
     } else {
         args.layer_filter
             .clone()
-            .or_else(|| file.default_layer_filter())
+            .or_else(|| default_filter_of(&file, &args.prefer_layer_filter))
     };
     let options = ferrojt::jt::WriteOptions {
         all_lods: args.all_lods,
@@ -630,14 +669,15 @@ pub fn jt2jt(args: &Jt2JtArgs) -> Result<()> {
     }
 
     // The same rule `convert`, `write` and the viewer open a file with: the
-    // filter the file points at itself (active, NX reference set, or first
-    // declared). `--all-layers` opts out and keeps every part.
+    // filter the file points at itself (active, else the first preferred name
+    // it declares, else the first declared one). `--all-layers` opts out and
+    // keeps every part.
     let applied_filter = if args.all_layers {
         None
     } else {
         args.layer_filter
             .clone()
-            .or_else(|| file.default_layer_filter())
+            .or_else(|| default_filter_of(&file, &args.prefer_layer_filter))
     };
     let options = ferrojt::jt::WriteOptions {
         all_lods: args.all_lods,
@@ -963,6 +1003,25 @@ mod tests {
     }
 
     #[test]
+    fn the_preference_list_is_a_repeatable_flag() {
+        let args = parse_convert(&["ferrojt", "convert", "gear.jt"]);
+        assert!(
+            args.prefer_layer_filter.is_empty(),
+            "no flag: the built-in list applies"
+        );
+
+        let args = parse_convert(&[
+            "ferrojt",
+            "convert",
+            "gear.jt",
+            "--prefer-layer-filter",
+            "SHELL",
+            "--prefer-layer-filter=FINAL_PART",
+        ]);
+        assert_eq!(args.prefer_layer_filter, ["SHELL", "FINAL_PART"]);
+    }
+
+    #[test]
     fn a_named_filter_and_no_filter_cannot_be_combined() {
         let error = Cli::try_parse_from([
             "ferrojt",
@@ -995,7 +1054,8 @@ mod tests {
         // and ALL (LAYERFILTER001), and leaves ACTIVELAYERFILTER:: empty, so
         // the first declared filter — LAYCUR — decides.
         let mut block = sample(&root, "example_block_jt9.5.jt");
-        let (model, applied) = jt_model(&mut block, None, false).expect("the default resolves");
+        let (model, applied) =
+            jt_model(&mut block, None, false, &[]).expect("the default resolves");
         assert_eq!(applied.as_deref(), Some("LAYCUR"));
         assert_eq!(
             model.meshes.len(),
@@ -1004,18 +1064,30 @@ mod tests {
         );
 
         // A name on the command line wins, and an undeclared name is refused.
-        let (_, applied) = jt_model(&mut block, Some("LAYCUR"), false).expect("LAYCUR is declared");
+        let (_, applied) =
+            jt_model(&mut block, Some("LAYCUR"), false, &[]).expect("LAYCUR is declared");
         assert_eq!(applied.as_deref(), Some("LAYCUR"));
-        let error = jt_model(&mut block, Some("NOPE"), false).expect_err("NOPE is not declared");
+        let error =
+            jt_model(&mut block, Some("NOPE"), false, &[]).expect_err("NOPE is not declared");
         assert!(error.to_string().contains("ALL"), "{error}");
 
-        let (_, applied) = jt_model(&mut block, None, true).expect("unfiltered");
+        let (_, applied) = jt_model(&mut block, None, true, &[]).expect("unfiltered");
         assert_eq!(applied, None, "--no-layer-filter applies nothing");
 
-        // A file without any filter declaration keeps everything and reports
-        // nothing.
+        // A preference list picks a named filter even when the file leaves
+        // the active filter unset; a preferred name the file does not declare
+        // changes nothing, and the preference list never applies to a file
+        // without any filter declaration at all.
+        let (model, applied) =
+            jt_model(&mut block, None, false, &["ALL".to_string()]).expect("ALL is declared");
+        assert_eq!(applied.as_deref(), Some("ALL"));
+        assert_eq!(model.meshes.len(), 1);
+        let (_, applied) = jt_model(&mut block, None, false, &["NOPE".to_string()])
+            .expect("an undeclared preference is skipped");
+        assert_eq!(applied.as_deref(), Some("LAYCUR"));
         let mut plain = sample(&root, "example_block_jt8.1.jt");
-        let (model, applied) = jt_model(&mut plain, None, false).expect("the default resolves");
+        let (model, applied) =
+            jt_model(&mut plain, None, false, &["ALL".to_string()]).expect("the default resolves");
         assert_eq!(applied, None);
         assert_eq!(model.meshes.len(), 1);
     }
@@ -1169,6 +1241,7 @@ mod tests {
             output: Some(output.clone()),
             layer_filter: None,
             all_layers: false,
+            prefer_layer_filter: Vec::new(),
             all_lods: false,
             compress: true,
             jt_version: None,

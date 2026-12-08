@@ -35,6 +35,16 @@ pub const DUMP_MESH: i32 = 4;
 /// Emit everything; the value the reference tool always passes.
 pub const DUMP_ALL: i32 = i32::MAX;
 
+/// The layer filters a viewer prefers to display when the file does not name
+/// one itself, in order of preference.
+///
+/// `FINAL_PART` is the slot CAD exports use for the filter that shows the
+/// actual solid model, while `ACTIVELAYERFILTER::` is often left empty and
+/// the first declared filter then hides the geometry (publication layers,
+/// wireframe reference sets). Entries are matched exactly against the filter
+/// names the file declares, and a name the file does not declare is skipped.
+pub const DEFAULT_PREFERRED_FILTERS: &[&str] = &["FINAL_PART"];
+
 /// The layer information decoded from a meta data key/value stream.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LayerInfo {
@@ -49,24 +59,30 @@ pub struct LayerInfo {
     /// this empty, in which case [`LayerInfo::default_filter`] falls back to
     /// the sorted key order.
     pub declaration: Vec<String>,
-    /// Value of the `NX_ReferenceSet::` key: the reference set an NX export
-    /// names as the one to display. NX writes layer filters without ever
-    /// filling `ACTIVELAYERFILTER::` and steers the viewer through this key
-    /// instead.
-    pub reference_set: String,
 }
 
 impl LayerInfo {
-    /// The filter an interactive viewer opens the file with.
+    /// The filter an interactive viewer opens the file with, preferring the
+    /// built-in list of [`DEFAULT_PREFERRED_FILTERS`].
+    #[must_use]
+    pub fn default_filter(&self) -> Option<&str> {
+        self.default_filter_with(DEFAULT_PREFERRED_FILTERS)
+    }
+
+    /// The filter an interactive viewer opens the file with, preferring
+    /// `preferred` in place of the built-in list.
     ///
     /// A file that names a declared filter in `ACTIVELAYERFILTER::` opens with
-    /// it. A file that declares filters but leaves that key empty — which is
-    /// what most writers do — opens with the first declared one, the
-    /// `LAYERFILTERnnn::` with the **lowest number**, because the classic
-    /// viewer combo box runs `findText` on the active name and simply stays at
-    /// index 0 when that fails (`JTGui_MainWindow.cxx:475-493`). That is why
-    /// JT2Go shows only the final part of an export whose active filter is
-    /// unset. `None` means nothing is declared, so everything is visible.
+    /// it. Otherwise the first entry of `preferred` that the file declares
+    /// wins — CAD systems name the "show the solid model" filter however they
+    /// like, and the built-in list carries only the community's usual name.
+    /// If none of the preferred filters applies, the file opens with the first
+    /// declared one, the `LAYERFILTERnnn::` with the **lowest number**, because
+    /// the classic viewer combo box runs `findText` on the active name and
+    /// simply stays at index 0 when that fails
+    /// (`JTGui_MainWindow.cxx:475-493`). That is why JT2Go shows only the final
+    /// part of an export whose active filter is unset. `None` means nothing is
+    /// declared, so everything is visible.
     ///
     /// "First declared" is the declaration order, not the sorted key order:
     /// CAD systems put what the viewer should show into slot 000 — the CATIA
@@ -77,25 +93,20 @@ impl LayerInfo {
     /// the alphabetically first filter (typically `Additional Publications`)
     /// would hide the entire model.
     ///
-    /// Before that fallback comes the `NX_ReferenceSet::` key: an NX export
-    /// declares a dozen filters and leaves `ACTIVELAYERFILTER::` empty, but
-    /// names the one to show in its reference set (for example
-    /// `NX_ReferenceSet:: = DAI_MASS_PROPERTIES` on
-    /// `fmsr_c6bb3e4a4f9411f1b65c6045bd172ff5----.jt`, whose declaration
-    /// order starts at `CUTTING_GEO (BESCHNITTGEO)`). A reference set that
-    /// names no declared filter is ignored.
-    ///
     /// An export uses the stricter rule of [`crate::jt::JtFile::layer_filter`]
     /// instead: there, no active filter means no filtering at all, because a CAD
     /// system such as Teamcenter declares a dozen filters while showing all the
     /// geometry, and the first of them can name layers that hold none of it.
     #[must_use]
-    pub fn default_filter(&self) -> Option<&str> {
+    pub fn default_filter_with(&self, preferred: &[&str]) -> Option<&str> {
         if self.filters.contains_key(&self.active) {
             return Some(self.active.as_str());
         }
-        if self.filters.contains_key(&self.reference_set) {
-            return Some(self.reference_set.as_str());
+        if let Some((name, _)) = preferred
+            .iter()
+            .find_map(|name| self.filters.get_key_value(*name))
+        {
+            return Some(name);
         }
         self.declaration
             .first()
@@ -400,8 +411,8 @@ pub fn scan_for_layer(stream: &[u8]) -> Vec<u32> {
     result
 }
 
-/// Decode the `ACTIVELAYERFILTER::`, `NX_ReferenceSet::` and `LAYERFILTERnnn::`
-/// keys of a meta data stream.
+/// Decode the `ACTIVELAYERFILTER::` and `LAYERFILTERnnn::` keys of a meta
+/// data stream.
 #[must_use]
 pub fn scan_for_layer_filter(stream: &[u8]) -> LayerInfo {
     let mut info = LayerInfo::default();
@@ -416,17 +427,6 @@ pub fn scan_for_layer_filter(stream: &[u8]) -> LayerInfo {
                 at += 1;
             }
             info.active = value;
-            at = skip_nul(stream, at);
-            continue;
-        }
-        if key_at(stream, at, b"NX_ReferenceSet::") {
-            at += 18;
-            let mut value = String::new();
-            while at < stream.len() && stream[at] != 0 {
-                value.push(stream[at] as char);
-                at += 1;
-            }
-            info.reference_set = value;
             at = skip_nul(stream, at);
             continue;
         }
@@ -1042,7 +1042,6 @@ mod tests {
             active: "NOPE".to_owned(),
             filters: declared.filters.clone(),
             declaration: declared.declaration.clone(),
-            reference_set: String::new(),
         };
         assert_eq!(unknown.default_filter(), Some("LAYCUR"));
 
@@ -1050,30 +1049,44 @@ mod tests {
     }
 
     #[test]
-    fn the_nx_reference_set_steers_the_default_filter() {
-        // An NX export: a dozen filters, an empty ACTIVELAYERFILTER::, and the
-        // reference set names which one the viewer must open with — it is NOT
-        // the declaration-order first (CUTTING_GEO).
+    fn a_preferred_filter_wins_over_the_declaration_order() {
+        // A CAD export with a dozen filters and an empty ACTIVELAYERFILTER::.
+        // The declared FINAL_PART is what the viewer should open with, even
+        // though slot 000 holds a reference-set filter.
         let info = scan_for_layer_filter(
-            b"LAYERFILTER000::\x00CUTTING_GEO=14158\x00LAYERFILTER001::\x00DAI_MASS=13015\
-              \x00NX_ReferenceSet::\x00DAI_MASS\x00ACTIVELAYERFILTER::\x00\x00",
+            b"LAYERFILTER000::\x00CUTTING_GEO=14158\x00LAYERFILTER001::\x00FINAL_PART=13015\
+              \x00ACTIVELAYERFILTER::\x00\x00",
         );
-        assert_eq!(info.reference_set, "DAI_MASS");
-        assert_eq!(info.default_filter(), Some("DAI_MASS"));
+        assert_eq!(info.default_filter(), Some("FINAL_PART"));
 
-        // An explicit active filter still wins over the reference set.
+        // An explicit active filter still wins over the preference list.
         let active = scan_for_layer_filter(
-            b"LAYERFILTER000::\x00CUTTING_GEO=14158\x00LAYERFILTER001::\x00DAI_MASS=13015\
-              \x00NX_ReferenceSet::\x00DAI_MASS\x00ACTIVELAYERFILTER::\x00CUTTING_GEO\x00",
+            b"LAYERFILTER000::\x00CUTTING_GEO=14158\x00LAYERFILTER001::\x00FINAL_PART=13015\
+              \x00ACTIVELAYERFILTER::\x00CUTTING_GEO\x00",
         );
         assert_eq!(active.default_filter(), Some("CUTTING_GEO"));
 
-        // A reference set that names no declared filter is ignored.
-        let bogus = scan_for_layer_filter(
+        // A file without any preferred filter keeps the declaration order.
+        let plain = scan_for_layer_filter(
             b"LAYERFILTER000::\x00CUTTING_GEO=14158\x00LAYERFILTER001::\x00DAI_MASS=13015\
-              \x00NX_ReferenceSet::\x00NOT_THERE\x00ACTIVELAYERFILTER::\x00\x00",
+              \x00ACTIVELAYERFILTER::\x00\x00",
         );
-        assert_eq!(bogus.default_filter(), Some("CUTTING_GEO"));
+        assert_eq!(plain.default_filter(), Some("CUTTING_GEO"));
+
+        // The caller can replace the built-in list, order included.
+        assert_eq!(
+            plain.default_filter_with(&["DAI_MASS", "CUTTING_GEO"]),
+            Some("DAI_MASS")
+        );
+        assert_eq!(
+            info.default_filter_with(&["CUTTING_GEO", "FINAL_PART"]),
+            Some("CUTTING_GEO")
+        );
+        // A preferred name the file does not declare is skipped.
+        assert_eq!(
+            info.default_filter_with(&["NOT_THERE"]),
+            Some("CUTTING_GEO")
+        );
     }
 
     #[test]

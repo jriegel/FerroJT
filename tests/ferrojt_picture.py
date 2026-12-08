@@ -15,10 +15,12 @@ about the camera depends on the file, so two runs of one file give the same
 picture and the pictures of two files can be compared with each other.
 
 By default a file is opened with the layer filter its own viewer would select —
-``ACTIVELAYERFILTER::`` when it names a declared filter, else the
-``NX_ReferenceSet::`` name of an NX export, otherwise the first
-declared one — which is what Siemens JT2Go shows for a Teamcenter export, and the
-same default ``ferrojt convert`` applies. ``--all-layers`` draws every part the
+``ACTIVELAYERFILTER::`` when it names a declared filter, else the first name
+from the *preferred filter list* that the file declares (built-in:
+``FINAL_PART``, overridable with ``--prefer-layer-filter NAME``, repeatable),
+otherwise the first declared one — which is what Siemens JT2Go shows for a
+Teamcenter export, and the same default ``ferrojt convert`` applies.
+``--all-layers`` draws every part the
 file holds, ``--layer-filter NAME`` picks a named one, and ``--no-file-filter``
 applies only the file's own ``ACTIVELAYERFILTER::`` (no filter at all when it
 names nothing it can honour). One fallback is added for pictures: when the
@@ -152,8 +154,9 @@ def model_for(jt: Path, args: argparse.Namespace) -> tuple["ferrojt.Model", str 
     ``--all-layers`` means no filter at all and ``--layer-filter`` is the
     caller's choice. Otherwise a JT file is opened with the filter its own viewer
     selects — :meth:`JtFile.default_layer_filter <ferrojt.JtFile.default_layer_filter>`:
-    the active one when it names a declared filter, else the ``NX_ReferenceSet::``
-    name of an NX export, otherwise the **first
+    the active one when it names a declared filter, else the first name of the
+    *preferred filter list* the file declares (built-in ``FINAL_PART``,
+    overridden by ``--prefer-layer-filter``, otherwise the **first
     declared** one, the lowest ``LAYERFILTERnnn::`` number. That is the rule of
     ``LayerInfo::default_filter`` in the library, of ``ferrojt convert``, of
     ``ferrojt-viewer`` and of Siemens JT2Go, so the picture matches what the
@@ -175,10 +178,11 @@ def model_for(jt: Path, args: argparse.Namespace) -> tuple["ferrojt.Model", str 
         source = ferrojt.JtFile(str(jt))
         if source.open():
             active = source.active_layer_filter()
+            preferred = list(args.prefer_layer_filter) or None
             if args.no_file_filter:
                 own = active
             else:
-                own = source.default_layer_filter()
+                own = source.default_layer_filter(preferred=preferred)
             name = args.layer_filter or own
             model = source.model(layer_filter=name, all_layers=args.all_layers)
             if args.layer_filter is None and model.triangle_count == 0:
@@ -495,7 +499,11 @@ def add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--all-layers", action="store_true",
                         help="draw every part, ignoring the filters of the file")
     parser.add_argument("--no-file-filter", action="store_true",
-                        help="do not fall back to the first declared filter")
+                        help="do not fall back to the preferred/declared filter")
+    parser.add_argument("--prefer-layer-filter", action="append", default=[], metavar="NAME",
+                        help="preferred filter names used when ACTIVELAYERFILTER:: is "
+                             "empty, in priority order (repeatable; replaces the "
+                             "built-in FINAL_PART)")
     parser.add_argument("--once", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--once-out", type=Path, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--shard", default=None, help=argparse.SUPPRESS)

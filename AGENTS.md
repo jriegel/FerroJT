@@ -349,11 +349,14 @@ Upload with `python -m twine upload dist\*`.
   named filter or the synthetic fixture in `jt/model.rs`.
 - **The *displayed* filter is a different rule, and it lives once.**
   `LayerInfo::default_filter()` (`jt/dump.rs`, next to the struct) is the filter a
-  JT viewer ends up showing: `active` when it names a declared filter, otherwise
-  the **first declared** one — the `LAYERFILTERnnn::` with the **lowest number**,
-  kept in `LayerInfo::declaration` (filled by `scan_for_layer_filter` from the
-  three digits in the key); `filters.keys().next()` is only the safety net when
-  `declaration` was hand-built empty. The combo box does
+  JT viewer ends up showing: `active` when it names a declared filter, else the
+  first name of the **preferred filter list** that the file also declares
+  (exact, case-sensitive; the built-in list is `DEFAULT_PREFERRED_FILTERS =
+  ["FINAL_PART"]`, overridable per call via `default_filter_with(preferred)`),
+  otherwise the **first declared** one — the `LAYERFILTERnnn::` with the **lowest
+  number**, kept in `LayerInfo::declaration` (filled by `scan_for_layer_filter`
+  from the three digits in the key); `filters.keys().next()` is only the safety
+  net when `declaration` was hand-built empty. The combo box does
   `findText(ACTIVELAYERFILTER::)`, fails, and stays at index 0
   (`JTGui_MainWindow.cxx:475-493`), and slot 000 is what CAD systems put the
   intended display filter into. **The declaration order is not the sorted key
@@ -363,29 +366,26 @@ Upload with `python -m twine upload dist\*`.
   draws the declaration-order geometry in **all 37** (0 counterexamples) — e.g.
   the CATIA export `10_fmsr_1b33fbb4…` has `DMU (DMU)=LAYERFILTER000` and its own
   `Creation options::` property even says `JtActiveLayerFilter=DMU (DMU)`.
-  **Before the declaration-order fallback comes the `NX_ReferenceSet::` key**:
-  an NX export declares a dozen filters, leaves `ACTIVELAYERFILTER::` empty and
-  names the one to display in its reference set (`scan_for_layer_filter` reads it
-  into `LayerInfo::reference_set`, and `default_filter()` uses it when it names a
-  declared filter). On `fmsr_c6bb3e4a4f9411f1b65c6045bd172ff5----.jt` the
-  declaration order starts at `CUTTING_GEO (BESCHNITTGEO)` but
-  `NX_ReferenceSet:: = DAI_MASS_PROPERTIES` — that is what the NX viewer shows.
-  An active `ACTIVELAYERFILTER::` still wins over the reference set, and a
-  reference set naming no declared filter is ignored. Over
-  `C:\Data\CLA_EXPORT_JR` this rule changes the default of **79 of 9,302**
-  files (`CUTTING_GEO (BESCHNITTGEO)`/`ASSEMBLY_SUPPLIER`/`3D-MASTER_DOCUMENTATION`
-  → `DAI_MASS_PROPERTIES`, or `DAI_MASS_PROPERTIES` → `FINAL_PART`); their
-  FerroJT pictures were re-rendered (`target\nx_default_sweep.py` lists the
-  files, `target\nx_rerender.py` redrew them) and `compare.html` regenerated.
+  The **preference list replaced the old `NX_ReferenceSet::` discovery** — an NX
+  export that names a reference set still falls through to the preferred name or
+  the first declared filter, and on `C:\Data\CLA_EXPORT_JR` this rule opens
+  `FINAL_PART` first wherever it is declared.
   `default_filter()` is reached from the file through
   `JtFile::default_layer_filter()` (`jt/model.rs`, `None` when the
-  file declares nothing) and is what **`ferrojt-viewer`, `ferrojt-cli convert` and
-  `ferrojt-cli write` open a file with**: `cli.rs::jt_model(file, name, no_filter)`
-  resolves it for `convert` and for the `write --flatten` model path, the rewriter
+  file declares nothing; `default_layer_filter_with(preferred)` overrides the
+  list) and is what **`ferrojt-viewer`, `ferrojt-cli convert`,
+  `ferrojt-cli write` and `ferrojt-cli jt2jt` open a file with**:
+  `cli.rs::jt_model(file, name, no_filter, preferred)` resolves it for `convert`
+  and for the `write --flatten` model path, the rewriter
   path of `write` resolves the same name into `WriteOptions::layer_filter`, and both
   commands print `layer filter: NAME (the default of the file)` when the flag was
-  not given. It is also a pyo3 method `JtFile.default_layer_filter()` (stub in
-  `_ferrojt.pyi`), which is what `tests/ferrojt_picture.py` uses.
+  not given. The list is overridable everywhere:
+  `--prefer-layer-filter NAME` (repeatable, `ferrojt-cli convert/write/jt2jt`),
+  `-P/--prefer-layer-filter` (repeatable, `ferrojt-viewer`), and the pyo3 method
+  `JtFile.default_layer_filter(preferred=[...])` (stub in `_ferrojt.pyi`), which
+  is what `tests/ferrojt_picture.py` uses via its repeatable
+  `--prefer-layer-filter`. An empty CLI list / `preferred=None` means the
+  built-in list.
   `to_model()`, the Python `layer_filter=` keyword and the library
   `WriteOptions` stay on the stricter export rule above — that is why every pinned
   count (1/12, 2/617, 2/486, 106/129067) still passes: the fallback name is
@@ -393,14 +393,16 @@ Upload with `python -m twine upload dist\*`.
   their parts are tagged with (the assert in `cli.rs` and `model.rs` changed from
   `ALL` to `LAYCUR`, the counts did not). Pinned by
   `the_default_filter_is_the_first_declared_one` (`jt/dump.rs`),
+  `a_preferred_filter_wins_over_the_declaration_order` (`jt/dump.rs`),
   `a_viewer_falls_back_to_the_first_declared_filter` (`jt/model.rs` — it also
-  asserts the export default still filters nothing) and
+  asserts the export default still filters nothing),
+  `a_preferred_filter_is_the_viewer_default` (`jt/model.rs`) and
   `the_default_layer_filter_is_the_one_of_the_file` (`cli.rs`), plus
-  `the_nx_reference_set_steers_the_default_filter` (`jt/dump.rs`),
-  `the_nx_reference_set_is_the_viewer_default` (`jt/model.rs`) and the reference
-  set case in the viewer's `layer_choices` test. On
+  `the_preference_list_is_a_repeatable_flag` (`cli.rs`) and the preference case
+  in the viewer's `layer_choices` test. On
   `C:\Data\CLA_EXPORT_JR\fmsr_e1e57970597f11f1bb5e6045bd172ff5----.jt` the CLI default is
-  still `DAI_MASS_PROPERTIES` (it is slot 000 there) and converts **1 323 966**
+  now the preferred `FINAL_PART` (slot 000 there is `DAI_MASS_PROPERTIES`, which
+  covers the same two layers) and converts **1 323 966**
   triangles against **1 526 194** with `--no-layer-filter` and **202 228** with
   `OUTPUT_LINKED_GEOMETRY` — the first is what JT2Go draws. `write` on a sample is
   byte-identical with the default and with `--no-layer-filter` (proved by digest
@@ -1077,8 +1079,10 @@ Upload with `python -m twine upload dist\*`.
 - **The batch picture tool (`tests/ferrojt_picture.py`) has its own three rules.**
   It asks the library for the *displayed* layer-filter default through the
   pyo3 method `JtFile.default_layer_filter()` (**active** filter when it names
-  a declared one, else the **`NX_ReferenceSet::`** name of an NX export, else
-  the **first declared** one — lowest `LAYERFILTERnnn::`
+  a declared one, else the first name of the **preference list** the file
+  declares (built-in `["FINAL_PART"]`, overridable per run with the tool's
+  repeatable `--prefer-layer-filter NAME`, which passes `preferred=[...]`),
+  else the **first declared** one — lowest `LAYERFILTERnnn::`
   number; the rule of `LayerInfo::default_filter`, of `ferrojt convert` and of
   JT2Go, so the FerroJT column of `compare_html` matches the JT2Go and Nova
   columns); do **not** re-derive it from `layer_filters()`, whose first key is
@@ -1396,8 +1400,10 @@ Upload with `python -m twine upload dist\*`.
   the rest is decoding the surviving LOD0.
 - **`jt2jt` is the slimming rewrite** (CLI `jt2jt`, `JtFile.jt2jt`, `cli.rs::jt2jt`):
   a `write` with three extra defaults — the **viewer default filter** of the file
-  (`file.default_layer_filter()`: `ACTIVELAYERFILTER::`, else `NX_ReferenceSet::`,
-  else the first declared filter), **LOD 0 only**, and `WriteOptions::drop_unreferenced_segments`
+  (`file.default_layer_filter()`: `ACTIVELAYERFILTER::`, else the first declared
+  name of the preference list (built-in `["FINAL_PART"]`, overridable with the
+  repeatable `--prefer-layer-filter`), else the first declared filter), **LOD 0
+  only**, and `WriteOptions::drop_unreferenced_segments`
   (`keep_data_segments=false`). Output name `<stem>.slim.jt`; `--layer-filter` /
   `--all-layers` / `layer_filter=` / `all_layers=` override the first lever as usual.
   The drop rule has **two halves**: any segment guid that appears in a late load of
@@ -1410,15 +1416,16 @@ Upload with `python -m twine upload dist\*`.
   Material/Property/PMI/B-rep rows are TOC-only orphans — goes 9 360 → **5 551 B**
   with five fewer TOC rows and an identical triangle set (`tests/write.rs`,
   `test_jt2jt_drops_the_segments_no_node_references`). On the NX corpus file
-  (`fmsr_c6bb3e4a…`), `FINAL_PART` instead of the NX default filter takes the file
-  from **1 716 823 B to 113 382 B** (18 TOC rows, 746 654 triangles kept).
+  (`fmsr_c6bb3e4a…`), `FINAL_PART` instead of the old NX reference-set default
+  takes the file from **1 716 823 B to 113 382 B** (18 TOC rows, 746 654
+  triangles kept).
   **The oracle measures what JT2Go draws, and JT2Go applies layer visibility
   itself**: it draws exactly 205 369 px for the NX file whether all eleven part
   chains are present or only the FINAL_PART chain, so the nine chains our default
   filter drops contribute zero pixels and a slim file that keeps only hidden chains
   is a **correct blank** (FAIL 352 = trihedron only), not a writer defect — do not
-  re-open that as a regression. Our library default (NX_ReferenceSet →
-  DAI_MASS_PROPERTIES) and JT2Go's own choice diverge on that file by design.
+  re-open that as a regression. Our library default (preferred `FINAL_PART`) is
+  exactly the chain JT2Go draws on that file.
   A slim file must still parse, dump as JSON and keep the LSG node count.
 - **`jtinfo.exe` is not a geometry oracle.** Its `# Triangles:` comes from
   key/value metadata, so it reports a healthy number for a file that draws

@@ -601,11 +601,12 @@ impl JtFile {
     /// tessellated scene itself survives untouched.
     ///
     /// The filter default is what a JT viewer shows
-    /// ([`JtFile::default_layer_filter`]): the active filter, the NX reference
-    /// set, or the first declared one; `all_layers=True` opts out, and every
-    /// part is kept. `all_lods=True` keeps every tier instead of only LOD 0,
-    /// and `keep_data_segments=True` keeps the unreferenced segments. The
-    /// `compress` and `version` keywords behave as in [`JtFile::write_jt`].
+    /// ([`JtFile::default_layer_filter`]): the active filter, or the first
+    /// name of the preferred list (built-in `FINAL_PART`) that the file
+    /// declares, or the first declared one; `all_layers=True` opts out, and
+    /// every part is kept. `all_lods=True` keeps every tier instead of only
+    /// LOD 0, and `keep_data_segments=True` keeps the unreferenced segments.
+    /// The `compress` and `version` keywords behave as in [`JtFile::write_jt`].
     /// Combining `layer_filter` with `all_layers` raises `ValueError`.
     ///
     /// `path` names the output file; left unset it is the input name with its
@@ -644,7 +645,7 @@ impl JtFile {
         } else {
             layer_filter
                 .map(str::to_string)
-                .or_else(|| file.default_layer_filter())
+                .or_else(|| file.default_layer_filter_with(ferrojt::jt::DEFAULT_PREFERRED_FILTERS))
         };
         let options = ferrojt::jt::WriteOptions {
             all_lods,
@@ -715,12 +716,22 @@ impl JtFile {
     }
 
     /// The filter a JT viewer opens the file with: the one named by
-    /// `ACTIVELAYERFILTER::` when it is declared, otherwise the first
-    /// **declared** filter (the lowest `LAYERFILTERnnn::` number), and
-    /// `None` when the file declares no filters at all — then everything
-    /// is visible.
-    fn default_layer_filter(&self) -> Option<String> {
-        self.parsed().and_then(|file| file.default_layer_filter())
+    /// `ACTIVELAYERFILTER::` when it is declared, otherwise the first name
+    /// of the preferred list the file declares, and failing that the first
+    /// **declared** filter (the lowest `LAYERFILTERnnn::` number); `None`
+    /// when the file declares no filters at all — then everything is visible.
+    ///
+    /// The preferred list is `["FINAL_PART"]` unless `preferred` overrides it;
+    /// it is consulted only when `ACTIVELAYERFILTER::` is missing or empty.
+    #[pyo3(signature = (*, preferred = None))]
+    fn default_layer_filter(&self, preferred: Option<Vec<String>>) -> Option<String> {
+        let file = self.parsed()?;
+        match preferred {
+            Some(list) => {
+                file.default_layer_filter_with(&list.iter().map(String::as_str).collect::<Vec<_>>())
+            }
+            None => file.default_layer_filter(),
+        }
     }
 
     fn __repr__(&self) -> String {

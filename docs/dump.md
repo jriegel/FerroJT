@@ -67,8 +67,11 @@ array of `{ "name", "layer": [...] }` objects plus `"active-layer-filter"`, and 
 ones to decide what an export keeps — but a dump is never filtered: it reports
 every filter, every tag and every part, whatever the export does with them.
 `scan_for_layer_filter` returns a `LayerInfo`, and its `default_filter()` is the
-one rule for the filter a viewer shows (the active name, else the `NX_ReferenceSet::`
-name of an NX export, else the first declared one, by `LAYERFILTERnnn::` number)
+one rule for the filter a viewer shows (the active name, else the first name of
+the preferred list that the file also declares — built-in
+`DEFAULT_PREFERRED_FILTERS = ["FINAL_PART"]`, overridable via
+`default_filter_with(preferred)` — else the first declared one, by
+`LAYERFILTERnnn::` number)
 that the viewer, `ferrojt convert` and
 `ferrojt write` share. See
 [jt-reader.md](jt-reader.md).
